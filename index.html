@@ -150,6 +150,7 @@
   .pcard-video { position:absolute; top:1rem; left:1rem; z-index:4; display:flex; align-items:center; gap:.5rem; min-height:44px; padding:.5rem .95rem; border:0; border-radius:var(--r-ctl); background:var(--accent); color:var(--on-accent); font-size:.95rem; font-weight:650; transition:background .2s; }
   .pcard-video:hover, .pcard-video:focus-visible { background:#fff; }
   .pcard-video svg { width:12px; height:12px; fill:currentColor; stroke:none; }
+  .pcard-status { position:absolute; top:1rem; left:1rem; z-index:4; padding:.3rem .65rem; border:1px solid var(--accent); border-radius:4px; background:rgba(6,6,7,.78); color:var(--accent); font:500 .8rem/1.4 var(--mono); }
   .project-photo { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; z-index:1; animation:fade .5s; }
   .project-photo.is-contain { object-fit:contain; }
   .project-photo-bg { display:none; }
@@ -943,6 +944,19 @@ const projectData = [
     architecture:"Unity 6 (LiDAR, camera) ↔ ROS-TCP ↔ sensors → EKF + LiDAR localization → minimum-time trajectory → MPC → vehicle dynamics.",
     results:"1:20.3 laps driven live on the estimated state, with 10 cm mean position error and no track exit. The fragile qualifying setup reaches 1:18.304; estimating grip while driving completes 35 of 40 randomized runs, against 29 for the robust MPC alone. The car also keeps lapping with GNSS switched off.",
     tags:['ROS 2','Digital Twin','Unity','C++','MPC','EKF','LiDAR','Python']
+  },
+  {
+    fr:{"title": "HydraChain - drones pompiers en équipe", "org": "Simulation ROS 2 Humble · Gazebo Classic", "summary": "Une flotte simulée de 5 drones et 2 robots au sol qui éteint des feux sur la façade d’un immeuble, même après la panne d’un drone.", "overview": "Quatre drones Freefly Alta X portent chacun leur tuyau et leur lance, un cinquième observe la scène. Deux robots au sol Robotnik RB-Summit Steel transportent les réservoirs. Le projet est entièrement simulé : rien n’a été essayé sur du matériel réel.", "problem": "Éteindre plusieurs feux à différents étages avec une réserve d’eau limitée, un GPS imparfait et le risque de perdre un drone en pleine mission.", "approach": "Une politique d’apprentissage par renforcement multi-agent répartit les drones entre les feux et est comparée à une règle écrite. YOLO repère les flammes, et un VLM lit les images de l’éclaireur pour fixer les priorités, sans jamais piloter. Un modèle VLA est en développement et n’a pas encore volé.", "architecture": "Caméra de l’éclaireur → YOLO et VLM → coordination multi-agent → nœuds ROS 2 en C++ → PX4 via MAVLink → drones et robots sous Gazebo.", "results": "Résultats provisoires, dans un simulateur rapide et non dans Gazebo : 87,8 % de missions réussies sur 400 feux jamais vus, contre 83,5 % pour la règle écrite. Environ une mission sur deux comporte une panne. Ces chiffres reposent sur une hypothèse d’efficacité de la mousse qui reste à valider."},
+    id:'hydrachain', images:['hydrachain-poster','hydrachain-attack','hydrachain-out'].map(n=>`assets/images/${n}.webp`), fit:'contain', dim:true, category:'robotics', visual:'hydrachain', number:'07',
+    title:"HydraChain - Firefighting Drone Team",
+    org:"ROS 2 Humble · Gazebo Classic Simulation",
+    summary:"A simulated fleet of 5 drones and 2 ground robots that puts out fires on a building facade, even after losing a drone.",
+    overview:"Four Freefly Alta X drones each carry their own hose and nozzle, while a fifth one scouts the scene. Two Robotnik RB-Summit Steel ground robots carry the water tanks. The project is entirely simulated: nothing has been tested on real hardware.",
+    problem:"Put out several fires on different floors with a limited water supply, imperfect GPS and the risk of losing a drone mid-mission.",
+    approach:"A multi-agent reinforcement learning policy assigns drones to fires and is compared with a hand-written rule. YOLO detects flames, and a VLM reads the scout's images to set priorities, without ever piloting. A VLA model is in development and has not flown yet.",
+    architecture:"Scout camera → YOLO and VLM → multi-agent coordination → ROS 2 C++ nodes → PX4 over MAVLink → drones and robots in Gazebo.",
+    results:"Provisional results, from a fast simulator rather than Gazebo: 87.8% of missions succeeded on 400 unseen fires, against 83.5% for the hand-written rule. About one mission in two includes a failure. These figures rely on an assumption about foam effectiveness that still has to be validated.",
+    tags:['ROS 2','PX4','Multi-Agent RL','C++','Gazebo','MAVLink','YOLO','VLM']
   }
 ];
 
@@ -1004,7 +1018,8 @@ const projectKickersFR = {
   'navigation':'Académique · Nav2 · Dashboard web',
   'vision-arm':'Académique · Webots · Vision',
   'llm-multirobot':'Personnel · LLM · Multi-robot',
-  'f1-twin':'Jumeau numérique · ROS 2 · Unity'
+  'f1-twin':'Jumeau numérique · ROS 2 · Unity',
+  'hydrachain':'Simulation · Drones · Multi-robot'
 };
 const projectKickers = {
   'pick-place':'Internship · ROS 2 · Manipulation',
@@ -1012,7 +1027,8 @@ const projectKickers = {
   'navigation':'Academic · Nav2 · Web dashboard',
   'vision-arm':'Academic · Webots · Vision',
   'llm-multirobot':'Personal · LLM · Multi-robot',
-  'f1-twin':'Digital twin · ROS 2 · Unity'
+  'f1-twin':'Digital twin · ROS 2 · Unity',
+  'hydrachain':'Simulation · Drones · Multi-robot'
 };
 function attachModalPhotos(project){
   const box=projectModalVisual;
@@ -1030,7 +1046,7 @@ function attachModalPhotos(project){
 }
 
 // Order of the sliding line (also gives each project its number)
-const projectOrder = ['f1-twin','llm-multirobot','pick-place','amr','navigation','vision-arm'];
+const projectOrder = ['f1-twin','llm-multirobot','pick-place','amr','navigation','vision-arm','hydrachain'];
 projectData.sort((a,b) => projectOrder.indexOf(a.id) - projectOrder.indexOf(b.id)).forEach((p,i) => p.number = String(i+1).padStart(2,'0'));
 // Cards with a direct video button, with the duration shown on it
 const cardVideos = { 'f1-twin':'1:21', 'llm-multirobot':'1:29', 'vision-arm':'' };
@@ -1040,6 +1056,7 @@ function openProjectCategory(category, noScroll) {
     <article class="pcard" tabindex="0" role="button" data-project-id="${project.id}">
       <div class="project-visual"></div>
       ${cardVideos[project.id] !== undefined ? `<button type="button" class="pcard-video" tabindex="0" data-media="${project.id}" aria-label="${gl()==='fr'?'Voir la vidéo':'Watch the video'} - ${tp(project,'title')}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3l16 9-16 9z"/></svg>${gl()==='fr'?'Vidéo':'Video'} ${cardVideos[project.id]}</button>` : ''}
+      ${projectInProgress[project.id] ? `<span class="pcard-status">${gl()==='fr'?'En cours':'In progress'}</span>` : ''}
       <div class="pcard-body">
         <div class="pcard-kicker">${(gl()==='fr'?projectKickersFR:projectKickers)[project.id]||project.category.toUpperCase()}</div>
         <h3>${tp(project,'title')}</h3>
@@ -1065,7 +1082,7 @@ const projectDetailLinks = {
   'llm-multirobot': ''
 };
 // Projects still being built: show a status badge in the modal instead of a details button
-const projectInProgress = {};
+const projectInProgress = { 'hydrachain': true };
 const projectDetailMedia = { 'navigation': 'pdf', 'vision-arm': 'video' };
 // Videos stored as files in assets/videos/
 const videoFiles = {
