@@ -39,7 +39,8 @@
   body.modal-open { overflow:hidden; }
   body.modal-open nav { visibility:hidden; } /* sheets sit below the nav layer */
   #net { position:fixed; inset:0; width:100%; height:100%; z-index:-1; pointer-events:none; opacity:0; transition:opacity 1.2s ease; }
-  #net.on { opacity:.95; } .past-hero #net.on { opacity:.28; }
+  #net.on { opacity:.95; } .past-hero #net.on { opacity:.16; }
+  #slam { position:fixed; inset:0; width:100%; height:100%; z-index:-1; pointer-events:none; opacity:0; transition:opacity 1.4s .4s ease; } #slam.on { opacity:1; }
   body::before { content:""; position:fixed; inset:0; z-index:-2; pointer-events:none; background:radial-gradient(circle at 78% 30%, rgba(0,229,255,.07), transparent 38%), radial-gradient(circle at 12% 85%, rgba(0,229,255,.035), transparent 40%); }
   a { color:inherit; }
   ul { list-style:none; }
@@ -289,6 +290,7 @@
   .contact-visual canvas { position:absolute; inset:0; width:100%; height:calc(100% - 100px); }
   .no-webgl { display:none; }
   .contact-visual { touch-action:pan-y; cursor:grab; user-select:none; -webkit-user-select:none; } .contact-visual.grab { cursor:grabbing; }
+  .cv-lens { position:absolute; left:-74px; top:-74px; width:148px; height:148px; border-radius:50%; border:1px solid rgba(0,229,255,.55); box-shadow:inset 0 0 28px rgba(0,229,255,.12); pointer-events:none; transform:scale(0); }
   .cv-name { position:absolute; inset:auto 0 46px; z-index:1; display:grid; gap:.1rem; text-align:center; pointer-events:none; transition:opacity .35s, transform .5s var(--ease); }
   .cv-name b { font-weight:600; } .cv-name span { font:400 .82rem/1.5 var(--mono); color:var(--soft); }
   .swap .cv-name { opacity:0; transform:translateY(8px); }
@@ -387,6 +389,7 @@
 <div id="progress"></div>
 
 <canvas id="net" aria-hidden="true"></canvas>
+<canvas id="slam" aria-hidden="true"></canvas>
 
 <!-- NAV -->
 <nav id="nav">
@@ -1505,6 +1508,115 @@ window.addEventListener('resize', () => {
 }
 setTimeout(() => startNetwork().catch(() => {}), 200);
 
+/* ============ BACKGROUND - the page is the map ============
+   A small robot drives a coverage path through the free space of the page, following the
+   reader. Its LiDAR is ray-cast against the real layout (titles, photos, cards, tags):
+   every hit leaves a point, so the site gets mapped while it is being read. */
+(() => {
+  const cv = document.getElementById('slam'), g = cv.getContext('2d');
+  const wide = matchMedia('(min-width:901px)'), calm = matchMedia('(prefers-reduced-motion: reduce)');
+  const TEXT = '.hero h1, .hero-intro, .hero-sub, .hero-open, .sec-title, .sec-desc, .project-browser-quote, .skill-cat h3, .edu-years, .edu-card h3, .edu-school, .edu-card p, .lead-card h3, .lead-card p, .resume-copy h2, .resume-copy p, .qa-question > span:first-child, .contact-title, .contact-text label, .contact-text > span';
+  const BOX = '.hero-cta .btn, .line-ctrl button, .skill-cat li, .edu-visual, .lead-visual, .lead-tags span, .lead-video, .resume-action, .qa-icon, .contact-visual';
+  const RANGE = 640, MAX = 3200, TAU = Math.PI * 2;
+  const hx = new Float32Array(MAX), hy = new Float32Array(MAX), ht = new Float64Array(MAX).fill(-1e9); let head = 0;
+  let W = 0, H = 0, dpr = 1, walls = [], cards = [], disc = null, path = [], knots = [], total = 0;
+  let s = 0, v = 0, th = Math.PI / 2, beam = 0, last = 0, tick = 0, on = false, trail = [];
+
+  const range = document.createRange();
+  const box = (e, text) => { let r; if (text) { range.selectNodeContents(e); r = range.getBoundingClientRect(); } else r = e.getBoundingClientRect(); return r.width ? [r.left, r.top + scrollY, r.right, r.bottom + scrollY] : null; };
+  function survey() {
+    walls = [...document.querySelectorAll(TEXT)].map(e => box(e, true)).concat([...document.querySelectorAll(BOX)].map(e => box(e))).filter(Boolean);
+    const p = document.querySelector('.hero-photo').getBoundingClientRect(); disc = [p.left + p.width / 2, p.top + scrollY + p.height / 2, p.width / 2];
+  }
+  /* free space: the side margins, crossed in the gap above each section title */
+  function plan() {
+    const m = Math.max(22, Math.min(60, parseFloat(getComputedStyle(document.querySelector('.hero-inner')).paddingLeft) / 2));
+    const secs = [...document.querySelectorAll('section.block')].map(e => e.getBoundingClientRect().top + scrollY + 46);
+    let x = m; const pts = [[x, 130]], ks = [130];
+    secs.forEach(y => { pts.push([x, y]); ks.push(y - 110); x = W - x; pts.push([x, y]); ks.push(y + 190); });
+    const end = document.querySelector('footer').getBoundingClientRect().top + scrollY - 60; pts.push([x, end]); ks.push(end);
+    /* rounded corners */
+    path = [pts[0]]; knots = [[ks[0], 0]]; total = 0; let R = 26;
+    const push = p => { const q = path[path.length - 1]; total += Math.hypot(p[0] - q[0], p[1] - q[1]); path.push(p); };
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i], c = pts[i + 1], u = [Math.sign(b[0] - a[0]), Math.sign(b[1] - a[1])];
+      if (!c) { push(b); knots.push([ks[i], total]); break; }
+      const w = [Math.sign(c[0] - b[0]), Math.sign(c[1] - b[1])];
+      for (let k = 0; k <= 8; k++) { const t = k / 8 * Math.PI / 2, f = 1 - Math.sin(t), h = 1 - Math.cos(t); push([b[0] - u[0] * R * f + w[0] * R * h, b[1] - u[1] * R * f + w[1] * R * h]); if (k === 4) knots.push([ks[i], total]); }
+    }
+    let l = 0; path.forEach((p, i) => { if (i) l += Math.hypot(p[0] - path[i-1][0], p[1] - path[i-1][1]); p[2] = l; });
+  }
+  function at(d) { let i = 1; while (i < path.length - 1 && path[i][2] < d) i++; const a = path[i-1], b = path[i], u = Math.min(1, Math.max(0, (d - a[2]) / (b[2] - a[2] || 1))); return [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, Math.atan2(b[1] - a[1], b[0] - a[0])]; }
+  function goal() {
+    const y = scrollY + H * (0.3 + 0.5 * scrollY / Math.max(1, document.documentElement.scrollHeight - H));
+    let i = 1; while (i < knots.length - 1 && knots[i][0] < y) i++;
+    const a = knots[i-1], b = knots[i]; return a[1] + (b[1] - a[1]) * Math.min(1, Math.max(0, (y - a[0]) / (b[0] - a[0])));
+  }
+  function layout() {
+    dpr = Math.min(devicePixelRatio || 1, 2); W = document.documentElement.clientWidth; H = innerHeight;
+    cv.width = W * dpr; cv.height = H * dpr; const k = total ? s / total : 0; survey(); plan(); s = k * total; trail = [];
+  }
+  function cast(x, y, a) {
+    const dx = Math.cos(a), dy = Math.sin(a), ix = 1 / (dx || 1e-9), iy = 1 / (dy || 1e-9); let best = RANGE;
+    const test = r => {
+      if (r[3] < y - RANGE || r[1] > y + RANGE) return;
+      const x0 = (r[0] - x) * ix, x1 = (r[2] - x) * ix, y0 = (r[1] - y) * iy, y1 = (r[3] - y) * iy, n = Math.max(Math.min(x0, x1), Math.min(y0, y1)), f = Math.min(Math.max(x0, x1), Math.max(y0, y1));
+      if (n > 4 && n <= f && n < best) best = n;
+    };
+    walls.forEach(test); cards.forEach(test);
+    const cx = disc[0] - x, cy = disc[1] - y, b = cx * dx + cy * dy, q = disc[2] * disc[2] - (cx * cx + cy * cy - b * b);
+    if (q > 0 && b - Math.sqrt(q) > 4) best = Math.min(best, b - Math.sqrt(q));
+    return best;
+  }
+  function frame(now) {
+    if (!on) return; requestAnimationFrame(frame);
+    if (document.body.classList.contains('modal-open')) { last = now; return; }
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    if (++tick % 6 === 0) cards = [...document.querySelectorAll('.pcard')].map(e => box(e)).filter(r => r && r[2] > 0 && r[0] < W);
+    if (tick % 45 === 0) survey();
+    /* drive: accelerate towards the reader, brake on arrival, turn with the path */
+    const e = goal() - s, want = Math.sign(e) * Math.min(2600, Math.abs(e) * 2.6);
+    v += (want - v) * Math.min(1, dt * 5); if (Math.abs(e) < 0.5) v *= 0.8; s = Math.min(total, Math.max(0, s + v * dt));
+    const P = at(s), x = P[0], y = P[1]; const dir = v < -12 ? P[2] + Math.PI : v > 12 ? P[2] : th;
+    th += Math.atan2(Math.sin(dir - th), Math.cos(dir - th)) * Math.min(1, dt * 9);
+    const sy = scrollY, rays = [];
+    /* a turning LiDAR: a few beams per frame */
+    for (let i = 0; i < 9; i++) {
+      beam += dt * 5.2 / 9; const d = cast(x, y, beam), hit = d < RANGE;
+      if (hit) { hx[head] = x + Math.cos(beam) * (d - 2.5); hy[head] = y + Math.sin(beam) * (d - 2.5); ht[head] = now; head = (head + 1) % MAX; }
+      rays.push([beam, d]);
+    }
+    g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H); g.translate(0, -sy);
+    /* route: driven part solid, planned part dashed */
+    const line = (a, b) => { g.beginPath(); let p = at(a); g.moveTo(p[0], p[1]); path.forEach(q => { if (q[2] > a && q[2] < b) g.lineTo(q[0], q[1]); }); p = at(b); g.lineTo(p[0], p[1]); g.stroke(); };
+    g.lineWidth = 1.5; g.lineJoin = 'round'; g.strokeStyle = 'rgba(0,229,255,.2)'; g.setLineDash([]); if (s > 1) line(0, s);
+    g.strokeStyle = 'rgba(0,229,255,.15)'; g.setLineDash([2, 9]); if (s < total - 1) line(s, total); g.setLineDash([]);
+    /* the map: hits flash, then settle */
+    for (let i = 0; i < MAX; i++) {
+      const yy = hy[i]; if (yy < sy - 4 || yy > sy + H + 4) continue; const age = (now - ht[i]) / 1000; if (age > 40) continue;
+      const hot = Math.exp(-age * 2.4), a = 0.85 * hot + 0.34 * Math.min(1, (40 - age) / 12), z = 1.7 + 1.5 * hot;
+      g.fillStyle = hot > 0.35 ? `rgba(190,248,255,${a})` : `rgba(0,229,255,${a})`; g.fillRect(hx[i] - z / 2, yy - z / 2, z, z);
+    }
+    /* sweep */
+    const sweep = g.createRadialGradient(x, y, 10, x, y, 300); sweep.addColorStop(0, 'rgba(0,229,255,.30)'); sweep.addColorStop(1, 'rgba(0,229,255,0)');
+    g.fillStyle = sweep; g.beginPath(); g.moveTo(x, y); for (let k = 0; k <= 14; k++) { const a = beam - 0.55 + 0.55 * k / 14, d = Math.min(300, cast(x, y, a)); g.lineTo(x + Math.cos(a) * d, y + Math.sin(a) * d); } g.closePath(); g.fill();
+    g.strokeStyle = 'rgba(140,243,255,.5)'; g.lineWidth = 1; g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(beam) * Math.min(300, rays[8][1]), y + Math.sin(beam) * Math.min(300, rays[8][1])); g.stroke();
+    /* the robot, seen from above */
+    g.save(); g.translate(x, y); g.rotate(th); g.scale(1.25, 1.25);
+    g.fillStyle = '#e8f1f4'; [-1, 1].forEach(q => { g.beginPath(); g.roundRect(-5.5, q * 13 - 2.2, 11, 4.4, 1.5); g.fill(); });
+    g.fillStyle = '#0b1114'; g.strokeStyle = '#00e5ff'; g.lineWidth = 1.6; g.beginPath(); g.arc(0, 0, 11, 0, TAU); g.fill(); g.stroke();
+    g.fillStyle = '#00e5ff'; g.beginPath(); g.moveTo(8, 0); g.lineTo(2.6, -3.4); g.lineTo(2.6, 3.4); g.fill();
+    g.rotate(beam - th); g.fillStyle = '#e8f1f4'; g.beginPath(); g.arc(-2, 0, 3.4, 0, TAU); g.fill(); g.restore();
+  }
+  function run() {
+    const want = wide.matches && !calm.matches; cv.classList.toggle('on', want);
+    if (want === on) return; on = want; if (on) { layout(); s = goal(); last = performance.now(); requestAnimationFrame(frame); }
+  }
+  wide.addEventListener('change', run); calm.addEventListener('change', run);
+  let wait; new ResizeObserver(() => { clearTimeout(wait); wait = setTimeout(() => on && layout(), 120); }).observe(document.body);
+  document.fonts.ready.then(run);
+})();
+
 /* ============ MOTION ============ */
 const calmMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 document.querySelectorAll('.skill-cat').forEach(c => c.querySelectorAll('li').forEach((li, i) => li.style.setProperty('--i', i)));
@@ -1602,7 +1714,7 @@ function createRobotLibrary(THREE){
     function part(parent,kind,dims,pos,rot,o){
       o=o||{};
       const obj=node(parent,pos,rot);
-      parts.push({obj,kind,dims,w:o.w||1,col:o.col||0,edge:o.edge==null?.22:o.edge,holes:o.holes,min:o.min||6,n:o.n||0});
+      parts.push({obj,kind,dims,w:o.w||1,col:o.col||0,edge:o.edge==null?.22:o.edge,holes:o.holes,min:o.min||6,n:o.n||0,m:o.m,ring:o.ring});
       return obj;
     }
     return {root,parts,node,part};
@@ -1628,7 +1740,7 @@ function createRobotLibrary(THREE){
     [-1,1].forEach(sx=>{
       part(root,'box',[.3,.24,.26],[sx*.62,.32,0],null,{col:2,edge:.3,min:70});   /* motor */
       const wn=node(root,[sx*.855,.32,0],[0,0,Math.PI/2]), sp=node(wn);
-      part(sp,'cyl',[.32,.15],null,null,{col:0,edge:.55,w:.7,min:150});
+      part(sp,'cyl',[.32,.15],null,null,{m:'rubber',ring:.245,col:0,edge:.55,w:.7,min:150});
       part(sp,'cyl',[.07,.2],null,null,{col:1,edge:.3,min:30});
       for(let k=0;k<5;k++){ const a=k*TAU/5; part(sp,'box',[.25,.14,.03],[Math.cos(a)*.15,0,Math.sin(a)*.15],[0,-a,0],{col:1,edge:.3,min:28}); }
       wheels.push(sp);
@@ -1639,8 +1751,8 @@ function createRobotLibrary(THREE){
     });
     part(root,'cyl',[.26,.1],[0,1.515,0],null,{col:2,edge:.4,min:90});
     const spin=node(root,[0,1.635,0]);
-    part(spin,'cyl',[.2,.14],null,null,{col:0,edge:.4,min:110});
-    part(spin,'box',[.1,.07,.09],[.19,0,0],null,{col:1,edge:.4,min:30});
+    part(spin,'cyl',[.2,.14],null,null,{m:'dark',col:0,edge:.4,min:110});
+    part(spin,'box',[.1,.07,.09],[.19,0,0],null,{m:'glow',col:1,edge:.4,min:30});
     part(spin,'fan',[.14,1.5,.7],null,null,{col:2,n:420});
     part(root,'cyl',[.09,.05],[0,1.73,0],null,{col:1,edge:.5,min:30});
     const R=.3, W=.62, RW=.32, HALF=.855;
@@ -1662,10 +1774,10 @@ function createRobotLibrary(THREE){
     part(root,'box',[1.36,.14,2.1],[0,.3,0],null,{col:2,edge:.35,min:100});
     part(root,'box',[1.56,.26,2.36],[0,.5,0],null,{col:0,edge:.32,w:1.1,min:360});
     part(root,'box',[1.46,.04,2.22],[0,.65,0],null,{col:0,edge:.5,min:150});
-    part(root,'box',[1.5,.1,.07],[0,.36,1.22],null,{col:1,edge:.4,min:70});     /* bumper    */
-    part(root,'box',[1.1,.03,.02],[0,.52,1.19],null,{col:1,edge:.5,min:36});    /* light bar */
+    part(root,'box',[1.5,.1,.07],[0,.36,1.22],null,{m:'rubber',col:1,edge:.4,min:70});     /* bumper    */
+    part(root,'box',[1.1,.03,.02],[0,.52,1.19],null,{m:'glow',col:1,edge:.5,min:36});    /* light bar */
     for(let k=0;k<7;k++) part(root,'cyl',[.045,1.3],[0,.72,-.9+k*.3],[0,0,Math.PI/2],{col:2,edge:.5,min:36});
-    const crate=part(root,'box',[1.1,.5,1.1],[0,1.015,0],null,{col:1,edge:.5,w:1.1,min:700});
+    const crate=part(root,'box',[1.1,.5,1.1],[0,1.015,0],null,{m:'card',col:1,edge:.5,w:1.1,min:700});
     const spins=[];
     [[1,1],[-1,1],[1,-1],[-1,-1]].forEach(function(c){
       const sx=c[0], sz=c[1];
@@ -1677,7 +1789,7 @@ function createRobotLibrary(THREE){
       for(let k=0;k<9;k++){
         const a=k*TAU/9, tg=new THREE.Vector3(-Math.sin(a),s,Math.cos(a)).normalize();
         const q=new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0),tg);
-        part(sp,'cyl',[.055,.22],[Math.cos(a)*.24,0,Math.sin(a)*.24],q,{col:0,edge:.4,w:1.6,min:40});
+        part(sp,'cyl',[.055,.22],[Math.cos(a)*.24,0,Math.sin(a)*.24],q,{m:'rubber',col:0,edge:.4,w:1.6,min:40});
       }
     });
     root.scale.setScalar(.88);
@@ -1685,13 +1797,13 @@ function createRobotLibrary(THREE){
     [[.8,1.14],[-.8,-1.14]].forEach(function(c){
       part(root,'cyl',[.09,.1],[c[0],.42,c[1]],null,{col:2,edge:.4,min:44});
       const sn=node(root,[c[0],.5,c[1]]);
-      part(sn,'cyl',[.07,.07],null,null,{col:0,edge:.4,min:46});
+      part(sn,'cyl',[.07,.07],null,null,{m:'glow',col:0,edge:.4,min:46});
       part(sn,'box',[.05,.04,.04],[.065,0,0],null,{col:1,min:16});
       part(sn,'fan',[.1,1.0,.6],null,null,{col:2,n:260});
       scans.push(sn);
     });
     part(root,'cyl',[.025,.7],[.66,1.02,-1],null,{col:2,edge:.2,min:18});        /* mast   */
-    part(root,'cyl',[.07,.12],[.66,1.43,-1],null,{col:1,edge:.4,min:30});         /* beacon */
+    part(root,'cyl',[.07,.12],[.66,1.43,-1],null,{m:'glow',col:1,edge:.4,min:30});         /* beacon */
     return { root:root, parts:S.parts, view:-.62,
       update:function(lt,t){
         const k=Math.min(1,lt/1.4), g=k*k*(3-2*k), u=lt*.95;
@@ -1712,11 +1824,11 @@ function createRobotLibrary(THREE){
     const L1=.9, L2=.8, YS=.70, GRIP=.5;
     const PSI_P=-.85, PSI_Q=.85, RR=1.05, CUBE_Y=.12;
     const bolts=[]; for(let k=0;k<6;k++){ const a=k*TAU/6; bolts.push([Math.cos(a)*.5,Math.sin(a)*.5,.05]); }
-    part(root,'cyl',[.62,.05],[0,.025,0],null,{col:0,edge:.45,holes:bolts,min:260});
+    part(root,'cyl',[.62,.05],[0,.025,0],null,{m:'steel',col:0,edge:.45,holes:bolts,min:260});
     part(root,'cyl',[.34,.17],[0,.135,0],null,{col:2,edge:.3,min:120});
     /* work pads */
     [PSI_P,PSI_Q].forEach(function(ps){ part(root,'cyl',[.22,.02],[Math.sin(ps)*RR,.01,Math.cos(ps)*RR],null,{col:2,edge:.7,min:80}); });
-    const cube=part(root,'box',[.2,.2,.2],[Math.sin(PSI_P)*RR,CUBE_Y,Math.cos(PSI_P)*RR],null,{col:1,edge:.55,min:140});
+    const cube=part(root,'box',[.2,.2,.2],[Math.sin(PSI_P)*RR,CUBE_Y,Math.cos(PSI_P)*RR],null,{m:'red',col:1,edge:.55,min:140});
     /* turret (yaw) */
     const turret=node(root,[0,.22,0]);
     part(turret,'cyl',[.3,.12],[0,.06,0],null,{col:0,edge:.4,min:130});
@@ -1735,10 +1847,10 @@ function createRobotLibrary(THREE){
     /* wrist + gripper */
     const wrist=node(fore,[0,L2,0]);
     part(wrist,'cyl',[.07,.18],[0,.09,0],null,{col:2,edge:.3,min:26});
-    part(wrist,'box',[.5,.1,.16],[0,.23,0],null,{col:0,edge:.4,min:80});
+    part(wrist,'box',[.5,.1,.16],[0,.23,0],null,{m:'dark',col:0,edge:.4,min:80});
     const fingers=[-1,1].map(function(s){
       const f=node(wrist,[s*.2,0,0]);
-      part(f,'box',[.06,.32,.1],[0,.44,0],null,{col:0,edge:.4,min:60});
+      part(f,'box',[.06,.32,.1],[0,.44,0],null,{m:'dark',col:0,edge:.4,min:60});
       part(f,'box',[.015,.14,.08],[-s*.0375,.5,0],null,{col:1,edge:.4,min:20});
       return f;
     });
@@ -1848,17 +1960,17 @@ function createRobotLibrary(THREE){
   };
 
   const defs=[
-    { id:'turtlebot', build:buildTurtle, seed:11, hold:9,
+    { id:'turtlebot', build:buildTurtle, seed:11, hold:11, skin:['graphite','shell','dark'],
       name:{en:'TurtleBot3 Burger',fr:'TurtleBot3 Burger'},
       spec:{en:'Differential drive · 2D LiDAR · ROS 2',fr:'Entraînement différentiel · LiDAR 2D · ROS 2'} },
-    { id:'agv', build:buildAGV, seed:23, hold:9,
+    { id:'agv', build:buildAGV, seed:23, hold:11, skin:['shell','steel','dark'],
       name:{en:'Industrial AGV',fr:'AGV industriel'},
       spec:{en:'Mecanum drive · Safety scanners · Roller deck',fr:'Roues mecanum · Scanners de sécurité · Plateau à rouleaux'} },
-    { id:'arm', build:buildArm, seed:37, hold:11.0,
+    { id:'arm', build:buildArm, seed:37, hold:12, skin:['shell','joint','dark'],
       name:{en:'Robotic arm',fr:'Bras robotique'},
       spec:{en:'4-DOF articulated arm · Pick & place',fr:'Bras articulé 4 axes · Pick & place'} }
   ];
-  const shapes=defs.map(function(d){ const s=d.build(); s.id=d.id; s.hold=d.hold; s.name=d.name; s.spec=d.spec; bake(s,d.seed); s.floor=floors[d.id](s); return s; });
+  const shapes=defs.map(function(d){ const s=d.build(); s.id=d.id; s.skin=d.skin; s.hold=d.hold; s.name=d.name; s.spec=d.spec; bake(s,d.seed); s.floor=floors[d.id](s); return s; });
   return { NPTS, NSHAPE, GY, HMAX, TAU, shapes, evaluate, mulberry32 };
 }
 
@@ -1871,9 +1983,9 @@ async function startContactRobot() {
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   let cRenderer;
-  try { cRenderer = new THREE.WebGLRenderer({ canvas: cCanvas, antialias: false, alpha: true }); }
+  try { cRenderer = new THREE.WebGLRenderer({ canvas: cCanvas, antialias: true, alpha: true }); }
   catch (err) { host.classList.add('no-webgl'); return; }
-  cRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  cRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
   const cScene = new THREE.Scene();
   const FOV = 40;
   const cCamera = new THREE.PerspectiveCamera(FOV, 1.45, 0.1, 60);
@@ -1909,15 +2021,19 @@ async function startContactRobot() {
   geo.setAttribute('aColor', colAttr);
   geo.setAttribute('aPhase', new THREE.BufferAttribute(phase, 1));
   geo.setAttribute('aKind', new THREE.BufferAttribute(kind, 1));
+  const cutLens = { value: new THREE.Vector3(0, 0, 0) }, edges = new Float32Array(NPTS), edgeAttr = new THREE.BufferAttribute(edges, 1);
+  geo.setAttribute('aEdge', edgeAttr);
   const mat = new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending,
-    uniforms: { uPx: { value: 600 }, uSize: { value: NSHAPE > 15000 ? 0.0165 : 0.022 }, uTime: { value: 0 }, uPulse: { value: 0 }, uPA: { value: 0 },
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    uniforms: { uCut: { value: -9 }, uLens: cutLens, uPx: { value: 600 }, uSize: { value: NSHAPE > 15000 ? 0.0165 : 0.022 }, uTime: { value: 0 }, uPulse: { value: 0 }, uPA: { value: 0 },
       uBeam: { value: 0 }, uBeamOn: { value: 0 }, uAt: { value: new THREE.Vector2() } },
     vertexShader: `
-      attribute vec3 aNormal, aColor; attribute float aPhase, aKind;
+      attribute vec3 aNormal, aColor; attribute float aPhase, aKind, aEdge; uniform float uCut;
       uniform float uPx, uSize, uTime, uPulse, uPA, uBeam, uBeamOn; uniform vec2 uAt;
-      varying vec3 vC; varying float vA;
+      varying vec3 vC; varying float vA, vSkin;
       void main(){
+        /* on a finished surface only the outline stays lit */
+        vSkin = aKind > 0.5 || length(aNormal) < 0.1 ? 1.0 : mix(1.0, aEdge > 0.5 ? 0.6 : 0.0, step(position.y, uCut));
         vec4 mv = modelViewMatrix * vec4(position, 1.0);
         gl_Position = projectionMatrix * mv;
         float depth = -mv.z, solid = min(1.0, length(aNormal) * 1.2);
@@ -1940,17 +2056,73 @@ async function startContactRobot() {
         gl_PointSize = max(1.6, uSize * uPx / depth * (1.0 + glow * 0.5));
       }`,
     fragmentShader: `
-      varying vec3 vC; varying float vA;
+      varying vec3 vC; varying float vA, vSkin; uniform vec3 uLens;
       void main(){
-        if (vA < 0.01) discard;
+        float k = vA * (distance(gl_FragCoord.xy, uLens.xy) < uLens.z ? 1.0 : vSkin);
+        if (k < 0.01) discard;
         float r = length(gl_PointCoord - 0.5);
         if (r > 0.5) discard;
-        gl_FragColor = vec4(vC * vA, smoothstep(0.5, 0.12, r) * vA);
+        gl_FragColor = vec4(vC * k, smoothstep(0.5, 0.12, r) * k);
       }`
   });
-  const cPoints = new THREE.Points(geo, mat);
+  const stage = new THREE.Group(); cScene.add(stage);
+
+  /* ---------- solids: the same parts as real, lit surfaces ----------
+     They only exist below the cut plane, and open around the pointer (LiDAR lens). */
+  const cut = { uPlane: { value: new THREE.Vector4(0, 1, 0, 99) }, uLens: cutLens };
+  cRenderer.toneMapping = THREE.ACESFilmicToneMapping; cRenderer.toneMappingExposure = 1.05;
+  cRenderer.shadowMap.enabled = true; cRenderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  { /* studio reflections, drawn here: no file to load */
+    const room = new THREE.Scene(), lamp = (c, k, x, y, z, w, h) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new THREE.Color(c).multiplyScalar(k), side: THREE.DoubleSide })); m.position.set(x, y, z); m.lookAt(0, 0, 0); room.add(m); };
+    room.background = new THREE.Color(0x05090b);
+    lamp(0xffffff, 9, -3, 5, 2, 4, 2.4); lamp(0xdff6ff, 3, 0, 4, -5, 7, 1); lamp(0x00e5ff, 5, 5, 0.6, -1, 0.8, 5); lamp(0x9fdfff, 1.4, -5, 0, 3, 1, 5);
+    const pm = new THREE.PMREMGenerator(cRenderer); cScene.environment = pm.fromScene(room, 0.03).texture; pm.dispose();
+  }
+  const key = new THREE.DirectionalLight(0xffffff, 1.9); key.position.set(-2.6, 5, 3.2); key.castShadow = true; key.shadow.mapSize.set(1024, 1024); key.shadow.radius = 5; key.shadow.bias = -0.0008; key.shadow.normalBias = 0.02;
+  Object.assign(key.shadow.camera, { left: -2.4, right: 2.4, top: 2.6, bottom: -2.2, near: 1, far: 11 }); cScene.add(key);
+  const back = new THREE.DirectionalLight(0x00e5ff, 1.6); back.position.set(3, 1.6, -3.4); cScene.add(back);
+
+  const skin = (color, rough, metal, more) => {
+    const m = new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal, polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: 2, ...more });
+    m.onBeforeCompile = sh => {
+      Object.assign(sh.uniforms, cut);
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vW;').replace('#include <project_vertex>', '#include <project_vertex>\nvW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vW; uniform vec4 uPlane; uniform vec3 uLens;')
+        .replace('#include <clipping_planes_fragment>', 'float above = dot(uPlane.xyz, vW) - uPlane.w; float lens = distance(gl_FragCoord.xy, uLens.xy) - uLens.z; if (above > 0.0 || lens < 0.0) discard;')
+        .replace('#include <opaque_fragment>', 'outgoingLight += vec3(0.1, 0.9, 1.0) * (1.6 * smoothstep(-0.05, 0.0, above) + (uLens.z > 1.0 ? 0.8 * smoothstep(5.0, 0.0, lens) : 0.0));\n#include <opaque_fragment>');
+    };
+    return m;
+  };
+  const skins = {
+    shell: skin(0xdfe7ea, 0.36, 0.1), graphite: skin(0x39454d, 0.42, 0.55), dark: skin(0x14191d, 0.45, 0.5), steel: skin(0x9aa7ae, 0.28, 0.9), rubber: skin(0x0c0e10, 0.85, 0),
+    joint: skin(0x4fb4d4, 0.35, 0.25), card: skin(0xc29a68, 0.85, 0), red: skin(0xb3191d, 0.45, 0.1), glow: skin(0x002a30, 0.4, 0, { emissive: 0x00e5ff, emissiveIntensity: 2.2 })
+  };
+  function solidGeo(p) {
+    const d = p.dims;
+    if (p.kind === 'sph') return new THREE.SphereGeometry(d[0], 24, 16);
+    if (p.ring) { const a = d[0], b = p.ring, h = d[1] / 2, c = 0.02; return new THREE.LatheGeometry([[b, -h], [a - c, -h], [a, c - h], [a, h - c], [a - c, h], [b, h], [b, -h]].map(q => new THREE.Vector2(q[0], q[1])), 56); }
+    if (p.kind === 'cyl' && !p.holes) return new THREE.CylinderGeometry(d[0], d[0], d[1], d[0] > 0.2 ? 64 : 28);
+    const sh = new THREE.Shape(); let depth, bevel;
+    if (p.kind === 'cyl') { /* plate with its real holes */
+      sh.absarc(0, 0, d[0] - 0.008, 0, TAU); p.holes.forEach(h => { const o = new THREE.Path(); o.absarc(h[0], -h[1], h[2], 0, TAU, true); sh.holes.push(o); }); depth = d[1]; bevel = 0.008;
+    } else { bevel = Math.min(0.035, Math.min(...d) * 0.22); const a = d[0] / 2 - bevel, b = d[1] / 2 - bevel; sh.moveTo(-a, -b); sh.lineTo(a, -b); sh.lineTo(a, b); sh.lineTo(-a, b); sh.closePath(); depth = d[2]; }
+    const g = new THREE.ExtrudeGeometry(sh, { depth: depth - 2 * bevel, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 2, curveSegments: 40 });
+    g.translate(0, 0, -(depth - 2 * bevel) / 2); if (p.kind === 'cyl') g.rotateX(-Math.PI / 2);
+    return g;
+  }
+  shapes.forEach(s => {
+    s.solid = new THREE.Group(); s.solid.visible = false; stage.add(s.solid);
+    s.pairs = s.parts.filter(p => p.kind !== 'fan').map(p => { const m = new THREE.Mesh(solidGeo(p), skins[p.m || s.skin[p.col]]); m.matrixAutoUpdate = false; m.castShadow = m.receiveShadow = true; s.solid.add(m); return [m, p.obj]; });
+  });
+  /* a pool of light on the floor, only there to catch the shadow */
+  const pool = document.createElement('canvas'); pool.width = pool.height = 128;
+  { const q = pool.getContext('2d'), f = q.createRadialGradient(64, 64, 4, 64, 64, 64); f.addColorStop(0, '#fff'); f.addColorStop(0.45, '#777'); f.addColorStop(1, '#000'); q.fillStyle = f; q.fillRect(0, 0, 128, 128); }
+  const ground = new THREE.Mesh(new THREE.CircleGeometry(2.05, 64), new THREE.MeshStandardMaterial({ color: 0x24424c, roughness: 0.95, metalness: 0, envMapIntensity: 0.25, transparent: true, opacity: 0, alphaMap: new THREE.CanvasTexture(pool), depthWrite: false }));
+  ground.rotation.x = -Math.PI / 2; ground.position.y = GY - 0.004; ground.receiveShadow = true; stage.add(ground);
+
+  const cPoints = new THREE.Points(geo, mat); cPoints.renderOrder = 2;
   cPoints.frustumCulled = false;
-  cScene.add(cPoints);
+  stage.add(cPoints);
 
   /* the laser plane that erases, then prints */
   const laser = new THREE.Mesh(new THREE.CircleGeometry(1.75, 72), new THREE.ShaderMaterial({
@@ -1958,7 +2130,7 @@ async function startContactRobot() {
     vertexShader: 'varying vec2 vP; void main(){ vP = position.xy / 1.75; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
     fragmentShader: 'varying vec2 vP; uniform float uA; void main(){ float r = length(vP); float a = 0.05 + 0.10 * r * r + 0.85 * smoothstep(0.975, 0.99, r); gl_FragColor = vec4(vec3(0.25, 0.95, 1.0), a * uA); }'
   }));
-  laser.rotation.x = -Math.PI / 2; cScene.add(laser);
+  laser.rotation.x = -Math.PI / 2; laser.renderOrder = 3; stage.add(laser);
 
   function fit() {
     const w = Math.max(1, cCanvas.clientWidth), h = Math.max(1, cCanvas.clientHeight);
@@ -1967,13 +2139,14 @@ async function startContactRobot() {
     const z = 5 * Math.max(1, 1.28 / (w / h));
     cCamera.position.set(0, 0.36 * z, z * 0.95); cCamera.lookAt(LOOK); cCamera.updateProjectionMatrix();
     mat.uniforms.uPx.value = cCanvas.height / (2 * Math.tan(FOV * Math.PI / 360));
-    if (reduce && cur >= 0) cRenderer.render(cScene, cCamera);
+    if (reduce && cur >= 0) paint(shapes[cur], 1);
   }
 
   /* ---------- caption and selector ---------- */
   cCanvas.setAttribute('role', 'img');
   const hud = document.createElement('div');
   hud.className = 'cv-hud';
+  const lens = document.createElement('i'); lens.className = 'cv-lens'; host.appendChild(lens);
   hud.innerHTML = '<p class="cv-name"><b></b><span></span></p><div class="cv-dots">' + shapes.map((s, i) => '<button type="button" class="cv-dot" data-i="' + i + '"><span></span></button>').join('') + '</div>';
   host.appendChild(hud);
   const dots = [...hud.querySelectorAll('.cv-dot')];
@@ -1993,7 +2166,7 @@ async function startContactRobot() {
   const smooth = x => x * x * (3 - 2 * x), settle = x => 1 - Math.pow(1 - x, 3);
   const wrap = a => a - TAU * Math.round(a / TAU);
   let clock = 0, lastTs = 0, raf = 0, vis = false, started = false;
-  let cur = -1, prev = -1, to = 0, next = -1, state = 'idle', t0 = 0, prevT0 = 0, viewFrom = 0, swapped = true;
+  let cur = -1, prev = -1, to = 0, next = -1, state = 'idle', t0 = 0, prevT0 = 0, viewFrom = 0, swapped = true, solidWas = 0;
 
   function startMorph(idx) {
     from.set(pos); norFrom.set(nor); colFrom.set(col);
@@ -2045,25 +2218,42 @@ async function startContactRobot() {
   /* ---------- view: slow sway around the best angle, drag to turn ---------- */
   let view = shapes[0].view, sway = 0, turn = 0, speed = 0, tilt = 0, py = 0, grab = null;
   host.addEventListener('pointerdown', e => { if (e.target.closest('button') || e.button) return; grab = e.clientX; host.classList.add('grab'); });
-  window.addEventListener('pointermove', e => { if (grab === null) return; speed = (e.clientX - grab) * 0.009; turn += speed; grab = e.clientX; if (reduce) paint(); });
+  window.addEventListener('pointermove', e => { if (grab === null) return; speed = (e.clientX - grab) * 0.009; turn += speed; grab = e.clientX; });
   const drop = () => { grab = null; host.classList.remove('grab'); };
   window.addEventListener('pointerup', drop); window.addEventListener('pointercancel', drop);
-  host.addEventListener('pointermove', e => { const b = host.getBoundingClientRect(); tilt = ((e.clientY - b.top) / b.height - 0.5) * 0.16; });
-  host.addEventListener('pointerleave', () => { tilt = 0; });
+  host.addEventListener('pointermove', e => { const b = host.getBoundingClientRect(); lx = e.clientX - b.left; ly = e.clientY - b.top; lensOn = ly < cCanvas.clientHeight; if (reduce) paint(shapes[cur], 1); tilt = ((e.clientY - b.top) / b.height - 0.5) * 0.16; });
+  host.addEventListener('pointerleave', () => { tilt = 0; lensOn = false; if (reduce) paint(shapes[cur], 1); });
 
-  function paint() { cPoints.rotation.set(py, view + sway + turn, 0); cRenderer.render(cScene, cCamera); }
+  /* solid = height (0 floor, 1 top) up to which a robot is a finished object */
+  const plane = new THREE.Plane(), flat = new THREE.Vector3(0, 1, 0); let lensR = 0, lx = 0, ly = 0, lensOn = false;
+  function paint(S, solid) {
+    stage.rotation.set(py, view + sway + turn, 0); stage.updateMatrixWorld(true);
+    const y = GY - 0.02 + (HMAX + 0.04) * solid;
+    shapes.forEach(q => { q.solid.visible = q === S && solid > 0; });
+    if (S && solid > 0) S.pairs.forEach(([m, o]) => { m.matrix.copy(o.matrixWorld); m.castShadow = solid > 0.97; m.matrixWorldNeedsUpdate = true; });
+    plane.set(flat, -y).applyMatrix4(stage.matrixWorld); cut.uPlane.value.set(plane.normal.x, plane.normal.y, plane.normal.z, -plane.constant);
+    mat.uniforms.uCut.value = solid > 0 ? y : -9; ground.material.opacity = 0.9 * solid;
+    const pr = cRenderer.getPixelRatio(); lensR += ((lensOn && solid > 0.97 ? 74 : 0) - lensR) * (reduce ? 1 : 0.14);
+    cutLens.value.set(lx * pr, cCanvas.height - ly * pr, lensR > 2 ? lensR * pr : 0);
+    lens.style.transform = `translate(${lx}px, ${ly}px) scale(${lensR / 74})`;
+    cRenderer.render(cScene, cCamera);
+  }
 
   /* reduced motion: a still robot, changed on request only */
   function still(i) {
     const S = shapes[i]; S.update(2, 0); evaluate(S, 2, 0, tgt, norTgt); tgt.set(S.floor, NSHAPE * 3);
     pos.set(tgt); nor.set(norTgt); col.set(S.rgb); posAttr.needsUpdate = norAttr.needsUpdate = colAttr.needsUpdate = true;
-    cur = shown = i; view = S.view; paintLabels(); paint();
+    cur = shown = i; view = S.view; edges.set(S.edge); edgeAttr.needsUpdate = true; paintLabels(); paint(S, 1);
   }
 
+  let slow = 0, level = 0;
   function frame(ts) {
     raf = requestAnimationFrame(frame);
-    const t = ts / 1000, dt = Math.min(0.05, Math.max(0, t - lastTs)); lastTs = t; clock += dt;
-    const U = mat.uniforms; let S, beam = 0, light = 0;
+    const t = ts / 1000, real = t - lastTs, dt = Math.min(0.05, Math.max(0, real)); lastTs = t; clock += dt;
+    /* slower machines get a lighter picture instead of a stutter */
+    if (real < 0.5) slow += ((real > 0.026 ? 1 : 0) - slow) * 0.02;
+    if (slow > 0.6 && level < 2) { slow = 0; if (++level === 1) { cRenderer.setPixelRatio(1); fit(); } else { key.castShadow = false; } }
+    const U = mat.uniforms; let S, beam = 0, light = 0, body = null, solid = 0;
 
     if (state === 'morph') {
       S = shapes[to]; const tn = Math.min(1, (clock - t0) / MORPH_T);
@@ -2072,18 +2262,22 @@ async function startContactRobot() {
       evaluate(S, 0, clock, tgt, norTgt);
       morphStep(tn, S);
       view = viewFrom + (S.view - viewFrom) * smooth(tn);
-      /* laser: sweeps down while erasing, up while printing */
+      /* laser: sweeps down while erasing (and cuts the solid away), up while printing */
+      if (prev >= 0 && tn < OUT) { body = shapes[prev]; body.update(clock - prevT0, clock); body.root.updateMatrixWorld(true); solid = solidWas * (1 - tn / OUT); }
       const down = tn / OUT, up = (tn - IN_AT - IN_D * 0.8) / IN;
       if (down < 1 && prev >= 0) { laser.position.y = GY + HMAX * (1 - down); light = Math.sin(Math.PI * down); }
       else if (up > -0.08 && up < 1.04) { laser.position.y = GY + HMAX * clamp(up); light = Math.min(1, (up + 0.08) * 8, (1.04 - up) * 5); }
       if (S.beam) beam = clamp((tn - 0.7) / 0.3); else if (prev >= 0 && shapes[prev].beam) beam = clamp(1 - tn * 5);
       if (!swapped && tn >= 0.42) { swapped = true; shown = to; paintLabels(); hud.classList.remove('swap'); }
-      if (tn >= 1) { col.set(S.rgb); colAttr.needsUpdate = true; cur = to; state = 'hold'; t0 = clock; }
+      if (tn >= 1) { col.set(S.rgb); colAttr.needsUpdate = true; cur = to; state = 'hold'; t0 = clock; edges.set(S.edge); edgeAttr.needsUpdate = true; }
     }
     if (state === 'hold') {
       S = shapes[cur]; const lt = clock - t0;
       evaluate(S, lt, clock, tgt, norTgt);
       pos.set(tgt); nor.set(norTgt); beam = S.beam ? 1 : 0;
+      /* second pass: the scan becomes a real object */
+      body = S; solid = smooth(clamp((lt - 0.5) / 1.7)); solidWas = solid;
+      if (solid > 0 && solid < 1) { laser.position.y = GY + HMAX * solid; light = 0.7 * Math.sin(Math.PI * Math.min(1, solid * 1.02)); }
       dots[cur].style.setProperty('--p', Math.min(1, lt / S.hold).toFixed(3));
       const want = next >= 0 && next !== cur ? next : -1; next = -1;
       if (want >= 0 || (lt > S.hold && grab === null)) { dots[cur].style.setProperty('--p', 0); startMorph(want >= 0 ? want : (cur + 1) % shapes.length); }
@@ -2097,7 +2291,7 @@ async function startContactRobot() {
 
     if (grab === null) { turn += speed; speed *= 0.94; if (Math.abs(speed) < 0.001) turn += (wrap(turn) - turn - wrap(turn) * 0.012); }
     sway = 0.5 * Math.sin(clock * 0.27); py += (tilt - py) * 0.06;
-    paint();
+    paint(body, solid);
   }
 
   fit();
