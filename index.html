@@ -286,8 +286,12 @@
   .contact-text label { cursor:inherit; color:var(--soft); }
   .contact-text span { font-weight:650; overflow-wrap:anywhere; }
   .contact-visual { position:relative; min-height:460px; }
-  .contact-visual canvas { position:absolute; inset:0; width:100%; height:100%; }
+  .contact-visual canvas { position:absolute; inset:0; width:100%; height:calc(100% - 100px); }
   .no-webgl { display:none; }
+  .contact-visual { touch-action:pan-y; cursor:grab; user-select:none; -webkit-user-select:none; } .contact-visual.grab { cursor:grabbing; }
+  .cv-name { position:absolute; inset:auto 0 46px; z-index:1; display:grid; gap:.1rem; text-align:center; pointer-events:none; transition:opacity .35s, transform .5s var(--ease); }
+  .cv-name b { font-weight:600; } .cv-name span { font:400 .82rem/1.5 var(--mono); color:var(--soft); }
+  .swap .cv-name { opacity:0; transform:translateY(8px); }
   .cv-dots { position:absolute; left:50%; bottom:0; z-index:1; display:flex; transform:translateX(-50%); }
   .cv-dot { width:56px; height:44px; padding:0 4px; display:grid; align-items:center; border:0; background:none; }
   .cv-dot span { display:block; height:4px; background:rgba(255,255,255,.2); overflow:hidden; }
@@ -356,7 +360,7 @@
     .lead-visual { height:auto; aspect-ratio:4/3; }
     .resume-wrap, #qa, .contact-wrap { grid-template-columns:1fr; gap:2.25rem; }
     .resume-action { padding:1.5rem; }
-    .contact-visual { min-height:360px; }
+    .contact-visual { min-height:460px; } .cv-name span { font-family:inherit; }
     #contact { padding-bottom:2rem; }
   }
   @media (max-width:600px) {
@@ -1522,69 +1526,61 @@ projectsGrid.addEventListener('pointermove', e => {
 }, { passive:true });
 
 /* ============ CONTACT VISUAL - Point-cloud robot constructor ============
-   TurtleBot3 · AGV mecanum · bras robotique : un seul nuage de points qui se
-   désassemble et se reconstruit en continu (pose animée, LiDAR, pick & place). */
+   TurtleBot3, AGV mecanum, robotic arm: one point cloud with surface normals (so the
+   robots read as lit solids). A robot peels off in layers, its points stream into an
+   orbiting ring, then a laser plane prints the next robot from the floor up. */
 function createRobotLibrary(THREE){
   const TAU = Math.PI * 2;
-  const NPTS = 9000, NGROUND = 760, NSHAPE = NPTS - NGROUND;
+  const NGROUND = 1500, NSHAPE = innerWidth < 900 ? 11500 : 21000, NPTS = NSHAPE + NGROUND;
   const GY = -0.95;                       /* ground height in scene space */
   const HMAX = 2.4;                       /* height used to normalise sort / delay */
 
   function mulberry32(a){ return function(){ a|=0; a=a+0x6D2B79F5|0; let t=Math.imul(a^a>>>15,1|a); t=t+Math.imul(t^t>>>7,61|t)^t; return ((t^t>>>14)>>>0)/4294967296; }; }
 
-  /* ---------- surface samplers (local space) ---------- */
+  /* ---------- surface samplers (local space): p positions, n normals, e edge flag ---------- */
+  function sheet(n){ const S={p:new Float32Array(n*3),n:new Float32Array(n*3),e:new Uint8Array(n),k:0};
+    S.add=function(x,y,z,a,b,c,e){ const j=S.k*3, l=Math.hypot(a,b,c)||1; S.p[j]=x;S.p[j+1]=y;S.p[j+2]=z; S.n[j]=a/l;S.n[j+1]=b/l;S.n[j+2]=c/l; S.e[S.k++]=e; }; return S; }
   function sampleBox(rng,n,d,edge){
-    const w=d[0],h=d[1],p=d[2], o=new Float32Array(n*3);
-    const nE=Math.round(n*edge), aX=h*p, aY=w*p, aZ=w*h, tot=aX+aY+aZ;
-    let k=0;
+    const w=d[0],h=d[1],p=d[2], S=sheet(n), nE=Math.round(n*edge), aX=h*p, aY=w*p, aZ=w*h, tot=aX+aY+aZ;
     for(let i=0;i<nE;i++){
-      const r=rng()*(w+h+p), sa=rng()<.5?-.5:.5, sb=rng()<.5?-.5:.5;
-      if(r<w){ o[k++]=(rng()-.5)*w; o[k++]=sa*h; o[k++]=sb*p; }
-      else if(r<w+h){ o[k++]=sa*w; o[k++]=(rng()-.5)*h; o[k++]=sb*p; }
-      else { o[k++]=sa*w; o[k++]=sb*h; o[k++]=(rng()-.5)*p; }
+      const q=rng()*(w+h+p), a=rng()<.5?-.5:.5, b=rng()<.5?-.5:.5, u=rng()-.5;
+      if(q<w) S.add(u*w,a*h,b*p,0,a,b,1); else if(q<w+h) S.add(a*w,u*h,b*p,a,0,b,1); else S.add(a*w,b*h,u*p,a,b,0,1);
     }
-    while(k<n*3){
-      const r=rng()*tot, s=rng()<.5?-.5:.5, u=rng()-.5, v=rng()-.5;
-      if(r<aX){ o[k++]=s*w; o[k++]=u*h; o[k++]=v*p; }
-      else if(r<aX+aY){ o[k++]=u*w; o[k++]=s*h; o[k++]=v*p; }
-      else { o[k++]=u*w; o[k++]=v*h; o[k++]=s*p; }
+    while(S.k<n){
+      const q=rng()*tot, a=rng()<.5?-.5:.5, u=rng()-.5, v=rng()-.5;
+      if(q<aX) S.add(a*w,u*h,v*p,a,0,0,0); else if(q<aX+aY) S.add(u*w,a*h,v*p,0,a,0,0); else S.add(u*w,v*h,a*p,0,0,a,0);
     }
-    return o;
+    return S;
   }
   function inHole(x,z,holes){ for(let i=0;i<holes.length;i++){ const H=holes[i], dx=x-H[0], dz=z-H[1]; if(dx*dx+dz*dz<H[2]*H[2]) return true; } return false; }
   function sampleCyl(rng,n,d,edge,holes){
-    const r=d[0],h=d[1], o=new Float32Array(n*3), hasH=holes&&holes.length;
-    const nE=Math.round(n*edge); let k=0;
+    const r=d[0],h=d[1], S=sheet(n), hasH=holes&&holes.length, nE=Math.round(n*edge);
     for(let i=0;i<nE;i++){
-      const y=(rng()<.5?-.5:.5)*h, a=rng()*TAU;
-      if(hasH && rng()<.45){ const H=holes[(rng()*holes.length)|0]; o[k++]=H[0]+Math.cos(a)*H[2]; o[k++]=y; o[k++]=H[1]+Math.sin(a)*H[2]; }
-      else { o[k++]=Math.cos(a)*r; o[k++]=y; o[k++]=Math.sin(a)*r; }
+      const y=rng()<.5?-.5:.5, a=rng()*TAU, c=Math.cos(a), q=Math.sin(a);
+      if(hasH && rng()<.45){ const H=holes[(rng()*holes.length)|0]; S.add(H[0]+c*H[2],y*h,H[1]+q*H[2],0,y,0,1); }
+      else S.add(c*r,y*h,q*r,c,y*2,q,1);
     }
     const side=TAU*r*h, cap=TAU*r*r, pc=cap/(side+cap);
-    while(k<n*3){
-      const a=rng()*TAU;
+    while(S.k<n){
+      const a=rng()*TAU, c=Math.cos(a), q=Math.sin(a);
       if(rng()<pc){
-        const rr=r*Math.sqrt(rng()), x=Math.cos(a)*rr, z=Math.sin(a)*rr;
-        if(hasH && inHole(x,z,holes)) continue;
-        o[k++]=x; o[k++]=(rng()<.5?-.5:.5)*h; o[k++]=z;
-      } else { o[k++]=Math.cos(a)*r; o[k++]=(rng()-.5)*h; o[k++]=Math.sin(a)*r; }
+        const rr=r*Math.sqrt(rng()); if(hasH && inHole(c*rr,q*rr,holes)) continue;
+        const y=rng()<.5?-.5:.5; S.add(c*rr,y*h,q*rr,0,y,0,0);
+      } else S.add(c*r,(rng()-.5)*h,q*r,c,0,q,0);
     }
-    return o;
+    return S;
   }
   function gauss(rng){ return Math.sqrt(-2*Math.log(rng()+1e-9))*Math.cos(TAU*rng()); }
   function sampleSph(rng,n,d){
-    const r=d[0], o=new Float32Array(n*3);
-    for(let i=0;i<n;i++){ let x=gauss(rng),y=gauss(rng),z=gauss(rng); const l=Math.hypot(x,y,z)||1; o[i*3]=x/l*r; o[i*3+1]=y/l*r; o[i*3+2]=z/l*r; }
-    return o;
+    const r=d[0], S=sheet(n);
+    while(S.k<n){ const x=gauss(rng),y=gauss(rng),z=gauss(rng), l=Math.hypot(x,y,z)||1; S.add(x/l*r,y/l*r,z/l*r,x,y,z,0); }
+    return S;
   }
-  /* thin sector in the local XZ plane, beam axis = +X (used for LiDAR sweeps) */
+  /* thin sector in the local XZ plane, beam axis = +X (LiDAR sweeps); no normal: never shaded */
   function sampleFan(rng,n,d){
-    const r0=d[0],r1=d[1],ang=d[2], o=new Float32Array(n*3);
-    for(let i=0;i<n;i++){
-      const rr=Math.sqrt(r0*r0+(r1*r1-r0*r0)*rng()), a=(rng()-.5)*ang;
-      o[i*3]=Math.cos(a)*rr; o[i*3+1]=(rng()-.5)*.006; o[i*3+2]=Math.sin(a)*rr;
-    }
-    return o;
+    const r0=d[0],r1=d[1],ang=d[2], S=sheet(n);
+    while(S.k<n){ const rr=r0+(r1-r0)*rng(), a=-ang*rng()*rng(); S.add(Math.cos(a)*rr,(rng()-.5)*.006,Math.sin(a)*rr,0,0,0,0); }
+    return S;
   }
   function areaOf(p){
     const d=p.dims;
@@ -1645,10 +1641,16 @@ function createRobotLibrary(THREE){
     const spin=node(root,[0,1.635,0]);
     part(spin,'cyl',[.2,.14],null,null,{col:0,edge:.4,min:110});
     part(spin,'box',[.1,.07,.09],[.19,0,0],null,{col:1,edge:.4,min:30});
-    part(spin,'fan',[.12,1.25,.42],null,null,{col:2,n:170});
+    part(spin,'fan',[.14,1.5,.7],null,null,{col:2,n:420});
     part(root,'cyl',[.09,.05],[0,1.73,0],null,{col:1,edge:.5,min:30});
-    return { root:root, parts:S.parts,
-      update:function(lt,t){ wheels.forEach(w=>{ w.rotation.y=-2.6*t; }); spin.rotation.y=-5.2*t; } };
+    const R=.3, W=.62, RW=.32, HALF=.855;
+    return { root:root, parts:S.parts, view:.5, beam:true,
+      update:function(lt,t){
+        const th=W*(lt-1+Math.exp(-lt)), s=[-1,1];                      /* eased start, constant yaw rate */
+        root.rotation.y=th; root.position.x=R*(1-Math.cos(th)); root.position.z=R*Math.sin(th);
+        wheels.forEach((w,i)=>{ w.rotation.y=-th*(R-s[i]*HALF)/RW; });  /* each wheel turns by the ground it covers */
+        spin.rotation.y=-4.6*t-th; this.beamAngle=4.6*t;
+      } };
   }
 
   /* =====================================================================
@@ -1663,7 +1665,7 @@ function createRobotLibrary(THREE){
     part(root,'box',[1.5,.1,.07],[0,.36,1.22],null,{col:1,edge:.4,min:70});     /* bumper    */
     part(root,'box',[1.1,.03,.02],[0,.52,1.19],null,{col:1,edge:.5,min:36});    /* light bar */
     for(let k=0;k<7;k++) part(root,'cyl',[.045,1.3],[0,.72,-.9+k*.3],[0,0,Math.PI/2],{col:2,edge:.5,min:36});
-    const crate=part(root,'box',[1.1,.5,1.1],[0,1.015,0],null,{col:1,edge:.66,w:.5,min:260});
+    const crate=part(root,'box',[1.1,.5,1.1],[0,1.015,0],null,{col:1,edge:.5,w:1.1,min:700});
     const spins=[];
     [[1,1],[-1,1],[1,-1],[-1,-1]].forEach(function(c){
       const sx=c[0], sz=c[1];
@@ -1671,29 +1673,33 @@ function createRobotLibrary(THREE){
       part(sp,'cyl',[.27,.02],[0,.12,0],null,{col:2,edge:.7,min:60});
       part(sp,'cyl',[.27,.02],[0,-.12,0],null,{col:2,edge:.7,min:60});
       part(sp,'cyl',[.09,.3],null,null,{col:1,edge:.3,min:36});
-      const s=sx*sz;
+      const s=-sx*sz; sp.userData=[sx,s];                               /* rollers form an X seen from above */
       for(let k=0;k<9;k++){
         const a=k*TAU/9, tg=new THREE.Vector3(-Math.sin(a),s,Math.cos(a)).normalize();
         const q=new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0),tg);
-        part(sp,'cyl',[.055,.22],[Math.cos(a)*.24,0,Math.sin(a)*.24],q,{col:0,edge:.3,min:26});
+        part(sp,'cyl',[.055,.22],[Math.cos(a)*.24,0,Math.sin(a)*.24],q,{col:0,edge:.4,w:1.6,min:40});
       }
     });
+    root.scale.setScalar(.88);
     const scans=[];
     [[.8,1.14],[-.8,-1.14]].forEach(function(c){
       part(root,'cyl',[.09,.1],[c[0],.42,c[1]],null,{col:2,edge:.4,min:44});
       const sn=node(root,[c[0],.5,c[1]]);
       part(sn,'cyl',[.07,.07],null,null,{col:0,edge:.4,min:46});
       part(sn,'box',[.05,.04,.04],[.065,0,0],null,{col:1,min:16});
-      part(sn,'fan',[.1,1.1,.4],null,null,{col:2,n:120});
+      part(sn,'fan',[.1,1.0,.6],null,null,{col:2,n:260});
       scans.push(sn);
     });
     part(root,'cyl',[.025,.7],[.66,1.02,-1],null,{col:2,edge:.2,min:18});        /* mast   */
     part(root,'cyl',[.07,.12],[.66,1.43,-1],null,{col:1,edge:.4,min:30});         /* beacon */
-    return { root:root, parts:S.parts,
+    return { root:root, parts:S.parts, view:-.62,
       update:function(lt,t){
-        spins.forEach(w=>{ w.rotation.y=-2.4*t; });
+        const k=Math.min(1,lt/1.4), g=k*k*(3-2*k), u=lt*.95;
+        const x=.34*Math.sin(u)*g, z=.24*Math.sin(2*u)*g, yaw=.3*Math.sin(u*.8)*g;   /* sideways, forward and turning at once */
+        root.position.x=x; root.position.z=z; root.rotation.y=yaw;
+        spins.forEach(w=>{ const d=w.userData; w.rotation.y=-(z+d[1]*x-d[0]*1.7*yaw)/.27; });
         scans[0].rotation.y=-4.2*t; scans[1].rotation.y=-4.2*t+Math.PI*.5;
-        crate.position.z=.24*Math.sin(.9*Math.max(0,lt));
+        crate.position.y=1.015+.012*Math.abs(Math.sin(lt*7))*g;
       } };
   }
 
@@ -1754,7 +1760,7 @@ function createRobotLibrary(THREE){
       const A=WP[i], B=WP[i+1], s=sm((lt-A[0])/(B[0]-A[0]));
       return [A[1]+(B[1]-A[1])*s, A[2]+(B[2]-A[2])*s, A[3]+(B[3]-A[3])*s, A[4]+(B[4]-A[4])*s];
     }
-    return { root:root, parts:S.parts, cycle:WP[WP.length-1][0], pose:pose, ik:ik, L1:L1, L2:L2, YS:YS, GRIP:GRIP,
+    return { root:root, parts:S.parts, cycle:WP[WP.length-1][0], pose:pose, ik:ik, L1:L1, L2:L2, YS:YS, GRIP:GRIP, view:.12,
       update:function(lt,t){
         const P=pose(lt), psi=P[0], R=P[1], h=P[2], g=P[3];
         const a=ik(R,h);
@@ -1779,20 +1785,20 @@ function createRobotLibrary(THREE){
     for(let k=0;k<rem-used;k++) cnt[fr[k%fr.length][1]]++;
     flex.forEach((p,i)=>{ p.count=cnt[i]; }); parts.forEach(p=>{ if(p.n) p.count=p.n; });
 
-    let local=new Float32Array(NSHAPE*3), pidx=new Uint16Array(NSHAPE), pcol=new Uint8Array(NSHAPE), k=0;
+    let local=new Float32Array(NSHAPE*3), nor=new Float32Array(NSHAPE*3), edge=new Uint8Array(NSHAPE), pidx=new Uint16Array(NSHAPE), pcol=new Uint8Array(NSHAPE), k=0;
     parts.forEach(function(p,pi){
       let s;
       if(p.kind==='box') s=sampleBox(rng,p.count,p.dims,p.edge);
       else if(p.kind==='cyl') s=sampleCyl(rng,p.count,p.dims,p.edge,p.holes);
       else if(p.kind==='sph') s=sampleSph(rng,p.count,p.dims);
       else s=sampleFan(rng,p.count,p.dims);
-      for(let i=0;i<p.count;i++){ local[k*3]=s[i*3]; local[k*3+1]=s[i*3+1]; local[k*3+2]=s[i*3+2]; pidx[k]=pi; pcol[k]=p.col; k++; }
+      local.set(s.p,k*3); nor.set(s.n,k*3); edge.set(s.e,k); pidx.fill(pi,k,k+p.count); pcol.fill(p.kind==='fan'?3:p.col,k,k+p.count); k+=p.count;
     });
     if(k!==NSHAPE) throw new Error('count mismatch '+k+' vs '+NSHAPE);
 
     /* rest pose → spatial sort key: azimuth sector, then height */
     shape.update(0,0); shape.root.updateMatrixWorld(true);
-    const mats=parts.map(p=>p.obj.matrixWorld.elements), key=new Float32Array(NSHAPE), ys=new Float32Array(NSHAPE), NB=18;
+    const mats=parts.map(p=>p.obj.matrixWorld.elements), key=new Float32Array(NSHAPE), ys=new Float32Array(NSHAPE), NB=120;
     for(let i=0;i<NSHAPE;i++){
       const e=mats[pidx[i]], x=local[i*3], y=local[i*3+1], z=local[i*3+2];
       const wx=e[0]*x+e[4]*y+e[8]*z+e[12], wy=e[1]*x+e[5]*y+e[9]*z+e[13], wz=e[2]*x+e[6]*y+e[10]*z+e[14];
@@ -1800,233 +1806,303 @@ function createRobotLibrary(THREE){
       key[i]=Math.floor((Math.atan2(wz,wx)+Math.PI)/TAU*NB)+hn; ys[i]=hn;
     }
     const order=Array.from({length:NSHAPE},(_,i)=>i).sort((a,b)=>key[a]-key[b]);
-    const L2=new Float32Array(NSHAPE*3), P2=new Uint16Array(NSHAPE), C2=new Uint8Array(NSHAPE), H2=new Float32Array(NSHAPE);
-    order.forEach(function(src,dst){ L2[dst*3]=local[src*3]; L2[dst*3+1]=local[src*3+1]; L2[dst*3+2]=local[src*3+2]; P2[dst]=pidx[src]; C2[dst]=pcol[src]; H2[dst]=ys[src]; });
-    shape.local=L2; shape.pidx=P2; shape.pcol=C2; shape.hn=H2; shape.M=NSHAPE;
+    const pick=(src,w)=>{ const o=new src.constructor(src.length); order.forEach((a,b)=>{ for(let q=0;q<w;q++) o[b*w+q]=src[a*w+q]; }); return o; };
+    shape.local=pick(local,3); shape.nor=pick(nor,3); shape.edge=pick(edge,1); shape.pidx=pick(pidx,1); shape.pcol=pick(pcol,1); shape.hn=pick(ys,1);
     return shape;
   }
 
-  /* evaluate shape pose → world-ish positions of its NSHAPE points */
-  function evaluate(shape,lt,t,out){
+  /* pose the shape, then write the world position and normal of each of its points */
+  function evaluate(shape,lt,t,out,on){
     shape.update(lt,t); shape.root.updateMatrixWorld(true);
-    const mats=shape.parts.map(p=>p.obj.matrixWorld.elements), L=shape.local, P=shape.pidx;
-    for(let i=0;i<shape.M;i++){
-      const e=mats[P[i]], x=L[i*3], y=L[i*3+1], z=L[i*3+2];
-      out[i*3]=e[0]*x+e[4]*y+e[8]*z+e[12];
-      out[i*3+1]=e[1]*x+e[5]*y+e[9]*z+e[13];
-      out[i*3+2]=e[2]*x+e[6]*y+e[10]*z+e[14];
+    const mats=shape.parts.map(p=>p.obj.matrixWorld.elements), L=shape.local, N=shape.nor, P=shape.pidx;
+    for(let i=0,j=0;i<NSHAPE;i++,j+=3){
+      const e=mats[P[i]], x=L[j], y=L[j+1], z=L[j+2], a=N[j], b=N[j+1], c=N[j+2];
+      out[j]=e[0]*x+e[4]*y+e[8]*z+e[12]; out[j+1]=e[1]*x+e[5]*y+e[9]*z+e[13]; out[j+2]=e[2]*x+e[6]*y+e[10]*z+e[14];
+      on[j]=e[0]*a+e[4]*b+e[8]*c; on[j+1]=e[1]*a+e[5]*b+e[9]*c; on[j+2]=e[2]*a+e[6]*b+e[10]*c;
     }
   }
 
-  /* ---------- ground: radar rings + ticks (identical for every shape) ---------- */
-  function buildGround(){
-    const rng=mulberry32(99), g=new Float32Array(NGROUND*3), radii=[.85,1.35,1.9], tickN=36, per=4;
-    let k=0; const ringN=NGROUND-tickN*per, sum=radii.reduce((a,b)=>a+b,0);
-    radii.forEach(function(r,ri){
-      const n=ri===radii.length-1 ? ringN-Math.round(ringN*radii[0]/sum)-Math.round(ringN*radii[1]/sum) : Math.round(ringN*r/sum);
-      for(let i=0;i<n;i++){ const a=(i+.0)/n*TAU; g[k++]=Math.cos(a)*r; g[k++]=GY; g[k++]=Math.sin(a)*r; }
-    });
-    for(let t=0;t<tickN;t++){ const a=t/tickN*TAU, big=(t%3===0); for(let j=0;j<per;j++){ const r=1.98+j*(big?.06:.035); g[k++]=Math.cos(a)*r; g[k++]=GY; g[k++]=Math.sin(a)*r; } }
-    if(k!==NGROUND*3) throw new Error('ground count '+(k/3));
+  /* ---------- floors: each robot stands in its own scene ---------- */
+  function floor(draw){
+    const g=new Float32Array(NGROUND*3); let k=0;
+    const add=(x,y,z)=>{ if(k<NGROUND){ g[k*3]=x; g[k*3+1]=GY+y; g[k*3+2]=z; k++; } };
+    const line=(x0,z0,x1,z1,n,y)=>{ for(let i=0;i<n;i++){ const u=(i+.5)/n; add(x0+(x1-x0)*u,y||0,z0+(z1-z0)*u); } };
+    const ring=(r,n)=>{ for(let i=0;i<n;i++){ const a=i/n*TAU; add(Math.cos(a)*r,0,Math.sin(a)*r); } };
+    draw(add,line,ring); const used=k;                                  /* leftovers double existing points */
+    while(k<NGROUND){ const q=(k-used)%used; add(g[q*3],g[q*3+1]-GY,g[q*3+2]); }
     return g;
   }
+  const floors={
+    /* hexagonal arena walls, what the LiDAR sees */
+    turtlebot:()=>floor((add,line)=>{ const R=2.02, c=[]; for(let i=0;i<6;i++) c.push([Math.cos(i*TAU/6)*R,Math.sin(i*TAU/6)*R]);
+      c.forEach((p,i)=>{ const q=c[(i+1)%6]; [0,.08,.16,.24].forEach(y=>line(p[0],p[1],q[0],q[1],56,y)); for(let j=0;j<24;j++) add(p[0],j*.018,p[1]); }); }),
+    /* marked bay with a floor grid */
+    agv:()=>floor((add,line)=>{ [-1.45,1.45].forEach(x=>{ line(x,-1.7,x,1.7,190); line(x*1.03,-1.7,x*1.03,1.7,190); });
+      [-1.7,1.7].forEach(z=>[-1,1].forEach(q=>line(q*1.45,z,q*.8,z,50)));
+      for(let x=-6;x<=6;x++) for(let z=-7;z<=7;z++) add(x*.22,0,z*.23); }),
+    /* reach rings, plus the planned path of the cube */
+    arm:shape=>floor((add,line,ring)=>{ [.85,1.35,1.9].forEach(q=>ring(q,Math.round(q*210)));
+      for(let t=0;t<36;t++){ const a=t/36*TAU; for(let j=0;j<4;j++){ const q=1.98+j*(t%3?.035:.06); add(Math.cos(a)*q,0,Math.sin(a)*q); } }
+      const at=t=>{ const w=shape.pose(t); add(Math.sin(w[0])*w[1],w[2]-shape.GRIP,Math.cos(w[0])*w[1]); };
+      for(let i=0;i<90;i++) at(4.2+1.8*(.12+.76*i/89)); for(let i=0;i<24;i++){ at(3.35+.8*i/23); at(6.05+i/23); }  })
+  };
 
   const defs=[
-    { id:'turtlebot', build:buildTurtle, seed:11, hold:6.8,
+    { id:'turtlebot', build:buildTurtle, seed:11, hold:9,
       name:{en:'TurtleBot3 Burger',fr:'TurtleBot3 Burger'},
       spec:{en:'Differential drive · 2D LiDAR · ROS 2',fr:'Entraînement différentiel · LiDAR 2D · ROS 2'} },
-    { id:'agv', build:buildAGV, seed:23, hold:7.2,
+    { id:'agv', build:buildAGV, seed:23, hold:9,
       name:{en:'Industrial AGV',fr:'AGV industriel'},
       spec:{en:'Mecanum drive · Safety scanners · Roller deck',fr:'Roues mecanum · Scanners de sécurité · Plateau à rouleaux'} },
     { id:'arm', build:buildArm, seed:37, hold:11.0,
       name:{en:'Robotic arm',fr:'Bras robotique'},
       spec:{en:'4-DOF articulated arm · Pick & place',fr:'Bras articulé 4 axes · Pick & place'} }
   ];
-  const shapes=defs.map(function(d){ const s=d.build(); s.id=d.id; s.hold=d.hold; s.name=d.name; s.spec=d.spec; return bake(s,d.seed); });
-  return { NPTS:NPTS, NSHAPE:NSHAPE, NGROUND:NGROUND, GY:GY, HMAX:HMAX, TAU:TAU, shapes:shapes, ground:buildGround(), evaluate:evaluate, mulberry32:mulberry32 };
+  const shapes=defs.map(function(d){ const s=d.build(); s.id=d.id; s.hold=d.hold; s.name=d.name; s.spec=d.spec; bake(s,d.seed); s.floor=floors[d.id](s); return s; });
+  return { NPTS, NSHAPE, GY, HMAX, TAU, shapes, evaluate, mulberry32 };
 }
 
 async function startContactRobot() {
   const THREE = await import('three');
-  const lib = createRobotLibrary(THREE);
-  const { NPTS, NSHAPE, GY, TAU, shapes, ground, evaluate, mulberry32 } = lib;
+  const { NPTS, NSHAPE, GY, HMAX, TAU, shapes, evaluate, mulberry32 } = createRobotLibrary(THREE);
   const cCanvas = document.getElementById('contact-canvas');
   const host = cCanvas.parentElement;
   const lang = () => document.documentElement.lang === 'fr' ? 'fr' : 'en';
-  const reduce = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   let cRenderer;
-  try { cRenderer = new THREE.WebGLRenderer({ canvas: cCanvas, antialias: true, alpha: true }); }
+  try { cRenderer = new THREE.WebGLRenderer({ canvas: cCanvas, antialias: false, alpha: true }); }
   catch (err) { host.classList.add('no-webgl'); return; }
   cRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   const cScene = new THREE.Scene();
   const FOV = 40;
   const cCamera = new THREE.PerspectiveCamera(FOV, 1.45, 0.1, 60);
-  const LOOK = new THREE.Vector3(0, -0.02, 0);
+  const LOOK = new THREE.Vector3(0, -0.24, 0);
 
   /* ---------- buffers ---------- */
-  const pos = new Float32Array(NPTS * 3), from = new Float32Array(NPTS * 3), tgt = new Float32Array(NPTS * 3);
-  const col = new Float32Array(NPTS * 3), colFrom = new Float32Array(NPTS * 3);
+  const buf = () => new Float32Array(NPTS * 3);
+  const pos = buf(), from = buf(), tgt = buf(), nor = buf(), norFrom = buf(), norTgt = buf(), col = buf(), colFrom = buf();
   const phase = new Float32Array(NPTS), kind = new Float32Array(NPTS), sw = new Float32Array(NPTS), lift = new Float32Array(NPTS);
+  const outAt = new Float32Array(NPTS), inAt = new Float32Array(NPTS);
   const rnd = mulberry32(5);
   for (let i = 0; i < NPTS; i++) { phase[i] = rnd(); sw[i] = rnd() * 2 - 1; lift[i] = rnd(); kind[i] = i >= NSHAPE ? 1 : 0; }
-  tgt.set(ground, NSHAPE * 3);
 
-  const PAL = [[0.0, 0.90, 1.0], [0.82, 0.97, 1.0], [0.07, 0.50, 0.72]], GCOL = [0.0, 0.36, 0.5];
-  const DMAX = 0.5;
+  /* faces stay deep, edges are bright: the outline carries the drawing */
+  const FACE = [[0.0, 0.62, 0.78], [0.62, 0.86, 0.94], [0.05, 0.40, 0.58], [0.0, 0.42, 0.55]];
+  const EDGE = [[0.25, 0.97, 1.0], [1.0, 1.0, 1.0], [0.12, 0.66, 0.86], [0.0, 0.42, 0.55]];
+  const GCOL = [0.0, 0.36, 0.5], RING = [0.02, 0.55, 0.72];
   shapes.forEach(s => {
-    s.rgb = new Float32Array(NPTS * 3); s.del = new Float32Array(NPTS);
-    for (let i = 0; i < NSHAPE; i++) { const c = PAL[s.pcol[i]]; s.rgb[i*3] = c[0]; s.rgb[i*3+1] = c[1]; s.rgb[i*3+2] = c[2]; s.del[i] = 0.36 * s.hn[i] + 0.14 * rnd(); }
-    for (let i = NSHAPE; i < NPTS; i++) {
-      s.rgb[i*3] = GCOL[0]; s.rgb[i*3+1] = GCOL[1]; s.rgb[i*3+2] = GCOL[2];
-      s.del[i] = Math.min(DMAX, Math.hypot(tgt[i*3], tgt[i*3+2]) / 2.1 * 0.38 + rnd() * 0.1);
-    }
+    s.rgb = buf();
+    for (let i = 0; i < NPTS; i++) s.rgb.set(i < NSHAPE ? (s.edge[i] ? EDGE : FACE)[s.pcol[i]] : GCOL, i * 3);
   });
-  /* start: scattered dust shell */
+  /* start: loose dust around the stage */
   for (let i = 0; i < NPTS; i++) {
-    const r = 1.6 + rnd() * 1.8, a = rnd() * TAU, u = rnd() * 2 - 1, q = Math.sqrt(1 - u * u);
-    pos[i*3] = Math.cos(a) * q * r; pos[i*3+1] = u * r * 0.7; pos[i*3+2] = Math.sin(a) * q * r;
-    col[i*3] = 0.0; col[i*3+1] = 0.32; col[i*3+2] = 0.45;
+    const r = 1.6 + rnd() * 1.6, a = (i / NSHAPE - 0.5) * TAU, u = rnd() * 2 - 1, q = Math.sqrt(1 - u * u);
+    pos[i*3] = Math.cos(a) * q * r; pos[i*3+1] = u * 1.1; pos[i*3+2] = Math.sin(a) * q * r;
+    col.set([0, 0.2, 0.28], i * 3);
   }
 
-  const geo = new THREE.BufferGeometry();
-  const posAttr = new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage);
-  const colAttr = new THREE.BufferAttribute(col, 3).setUsage(THREE.DynamicDrawUsage);
+  const attr = a => new THREE.BufferAttribute(a, 3).setUsage(THREE.DynamicDrawUsage);
+  const geo = new THREE.BufferGeometry(), posAttr = attr(pos), norAttr = attr(nor), colAttr = attr(col);
   geo.setAttribute('position', posAttr);
+  geo.setAttribute('aNormal', norAttr);
   geo.setAttribute('aColor', colAttr);
   geo.setAttribute('aPhase', new THREE.BufferAttribute(phase, 1));
   geo.setAttribute('aKind', new THREE.BufferAttribute(kind, 1));
   const mat = new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-    uniforms: { uPx: { value: 600 }, uSize: { value: 0.024 }, uTime: { value: 0 }, uScan: { value: -9 }, uEnergy: { value: 0 }, uPulse: { value: 0 }, uPA: { value: 0 } },
+    transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending,
+    uniforms: { uPx: { value: 600 }, uSize: { value: NSHAPE > 15000 ? 0.0165 : 0.022 }, uTime: { value: 0 }, uPulse: { value: 0 }, uPA: { value: 0 },
+      uBeam: { value: 0 }, uBeamOn: { value: 0 }, uAt: { value: new THREE.Vector2() } },
     vertexShader: `
-      attribute vec3 aColor; attribute float aPhase; attribute float aKind;
-      uniform float uPx, uSize, uTime, uScan, uEnergy, uPulse, uPA;
+      attribute vec3 aNormal, aColor; attribute float aPhase, aKind;
+      uniform float uPx, uSize, uTime, uPulse, uPA, uBeam, uBeamOn; uniform vec2 uAt;
       varying vec3 vC; varying float vA;
       void main(){
         vec4 mv = modelViewMatrix * vec4(position, 1.0);
         gl_Position = projectionMatrix * mv;
-        float depth = -mv.z;
-        float tw = 0.86 + 0.14 * sin(uTime * 2.1 + aPhase * 6.2831);
-        float scan = exp(-pow((position.y - uScan) * 4.5, 2.0));
-        float ring = aKind > 0.5 ? exp(-pow((length(position.xz) - uPulse) * 7.0, 2.0)) * uPA : 0.0;
-        vC = aColor * tw * (1.0 + uEnergy * 0.35) + vec3(0.35, 0.80, 0.90) * scan * 0.9 + vec3(0.2, 0.7, 0.85) * ring * 0.8;
-        vA = clamp(1.35 - (depth - 3.2) * 0.22, 0.35, 1.0);
-        gl_PointSize = uSize * uPx / depth * (1.0 + scan * 0.8 + ring * 0.6 + uEnergy * 0.2) * (aKind > 0.5 ? 0.8 : 1.0);
+        float depth = -mv.z, solid = min(1.0, length(aNormal) * 1.2);
+        /* lit solid: far sides fade away, light from the upper left, a thin rim */
+        vec3 n = normalize(normalMatrix * aNormal + vec3(1e-5)), v = normalize(-mv.xyz);
+        float f = dot(n, v), seen = smoothstep(-0.12, 0.22, f);
+        float lit = 0.52 + 0.95 * max(0.0, dot(n, normalize(vec3(-0.5, 0.75, 0.55)))) + 0.55 * pow(1.0 - clamp(f, 0.0, 1.0), 3.0);
+        float shade = mix(1.0, seen * lit, solid);
+        float tw = 0.9 + 0.1 * sin(uTime * 2.1 + aPhase * 6.2831);
+        /* floor: either a radar pulse, or walls lit by the turning LiDAR beam */
+        float glow = 0.0;
+        if (aKind > 0.5) {
+          vec2 d = position.xz - uAt;
+          float behind = mod(uBeam - atan(d.y, d.x), 6.28318);
+          float pulse = exp(-pow((length(position.xz) - uPulse) * 6.0, 2.0)) * uPA;
+          glow = mix(pulse, 1.5 * exp(-behind * 1.5), uBeamOn);
+        }
+        vC = aColor * tw * shade + vec3(0.15, 0.75, 0.9) * glow;
+        vA = clamp(1.35 - (depth - 4.4) * 0.2, 0.3, 1.0) * mix(1.0, seen, solid);
+        gl_PointSize = max(1.6, uSize * uPx / depth * (1.0 + glow * 0.5));
       }`,
     fragmentShader: `
       varying vec3 vC; varying float vA;
       void main(){
+        if (vA < 0.01) discard;
         float r = length(gl_PointCoord - 0.5);
         if (r > 0.5) discard;
-        float a = smoothstep(0.5, 0.08, r);
-        gl_FragColor = vec4(vC * vA, a * vA);
+        gl_FragColor = vec4(vC * vA, smoothstep(0.5, 0.12, r) * vA);
       }`
   });
   const cPoints = new THREE.Points(geo, mat);
   cPoints.frustumCulled = false;
   cScene.add(cPoints);
 
+  /* the laser plane that erases, then prints */
+  const laser = new THREE.Mesh(new THREE.CircleGeometry(1.75, 72), new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, depthTest: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, uniforms: { uA: { value: 0 } },
+    vertexShader: 'varying vec2 vP; void main(){ vP = position.xy / 1.75; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: 'varying vec2 vP; uniform float uA; void main(){ float r = length(vP); float a = 0.05 + 0.10 * r * r + 0.85 * smoothstep(0.975, 0.99, r); gl_FragColor = vec4(vec3(0.25, 0.95, 1.0), a * uA); }'
+  }));
+  laser.rotation.x = -Math.PI / 2; cScene.add(laser);
+
   function fit() {
-    const w = Math.max(1, host.clientWidth), h = Math.max(1, host.clientHeight);
+    const w = Math.max(1, cCanvas.clientWidth), h = Math.max(1, cCanvas.clientHeight);
     cRenderer.setSize(w, h, false);
     cCamera.aspect = w / h;
-    const z = 4.6 * Math.max(1, 1.45 / (w / h));
-    cCamera.position.set(0, 1.15 * z / 4.6, z); cCamera.lookAt(LOOK); cCamera.updateProjectionMatrix();
+    const z = 5 * Math.max(1, 1.28 / (w / h));
+    cCamera.position.set(0, 0.36 * z, z * 0.95); cCamera.lookAt(LOOK); cCamera.updateProjectionMatrix();
     mat.uniforms.uPx.value = cCanvas.height / (2 * Math.tan(FOV * Math.PI / 360));
+    if (reduce && cur >= 0) cRenderer.render(cScene, cCamera);
   }
-  fit();
-  if (window.ResizeObserver) new ResizeObserver(fit).observe(host); else window.addEventListener('resize', fit);
-  cCanvas.setAttribute('role', 'img');
 
-  /* ---------- HUD ---------- */
+  /* ---------- caption and selector ---------- */
+  cCanvas.setAttribute('role', 'img');
   const hud = document.createElement('div');
   hud.className = 'cv-hud';
-  hud.innerHTML =
-    '<div class="cv-dots">' + shapes.map((s, i) => '<button type="button" class="cv-dot" data-i="' + i + '"><span></span></button>').join('') + '</div>';
+  hud.innerHTML = '<p class="cv-name"><b></b><span></span></p><div class="cv-dots">' + shapes.map((s, i) => '<button type="button" class="cv-dot" data-i="' + i + '"><span></span></button>').join('') + '</div>';
   host.appendChild(hud);
   const dots = [...hud.querySelectorAll('.cv-dot')];
-  let shown = -1;
+  let shown = 0;
   function paintLabels() {
-    const L = lang();
-    if (shown < 0) return;
-    const s = shapes[shown];
+    const L = lang(), s = shapes[shown];
     cCanvas.setAttribute('aria-label', (L === 'fr' ? 'Nuage de points : ' : 'Point cloud: ') + s.name[L]);
+    hud.querySelector('b').textContent = s.name[L]; hud.querySelector('.cv-name span').textContent = s.spec[L];
     dots.forEach((b, i) => { b.setAttribute('aria-label', shapes[i].name[L]); b.classList.toggle('on', i === shown); });
   }
   paintLabels();
   window.addEventListener('sitelang', paintLabels);
 
   /* ---------- timeline ---------- */
-  const MORPH_T = reduce ? 4.2 : 3.2;
-  const ease = x => x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+  const MORPH_T = 4.4, OUT = 0.24, OUT_D = 0.26, IN_AT = 0.40, IN = 0.29, IN_D = 0.25;   /* fractions of the morph */
+  const clamp = x => x < 0 ? 0 : x > 1 ? 1 : x;
+  const smooth = x => x * x * (3 - 2 * x), settle = x => 1 - Math.pow(1 - x, 3);
+  const wrap = a => a - TAU * Math.round(a / TAU);
   let clock = 0, lastTs = 0, raf = 0, vis = false, started = false;
-  let cur = -1, to = 0, state = 'idle', morphT0 = 0, holdT0 = 0, swapped = true, energy = 0;
+  let cur = -1, prev = -1, to = 0, next = -1, state = 'idle', t0 = 0, prevT0 = 0, viewFrom = 0, swapped = true;
 
   function startMorph(idx) {
-    from.set(pos); colFrom.set(col);
-    to = idx; state = 'morph'; morphT0 = clock; swapped = false;
+    from.set(pos); norFrom.set(nor); colFrom.set(col);
+    const S = shapes[idx]; tgt.set(S.floor, NSHAPE * 3);
+    for (let i = 0; i < NPTS; i++) {
+      const shape = i < NSHAPE, h = clamp((from[i*3+1] - GY) / HMAX);
+      outAt[i] = shape ? OUT * (1 - h) + 0.03 * lift[i] : 0.12 + 0.1 * lift[i];     /* top layers leave first */
+      inAt[i] = shape ? IN_AT + IN * S.hn[i] + 0.02 * phase[i] : 0.30 + 0.16 * phase[i]; /* bottom layers land first */
+    }
+    prev = cur; prevT0 = t0; viewFrom = view; to = idx; next = -1; state = 'morph'; t0 = clock; swapped = false;
     hud.classList.add('swap');
   }
-  dots.forEach(b => b.addEventListener('click', () => { const i = +b.dataset.i; if (state === 'hold' && i !== cur) startMorph(i); }));
+  function select(i) { if (reduce) return still(i); if (state === 'hold') { if (i !== cur) startMorph(i); } else next = i; }
+  dots.forEach(b => b.addEventListener('click', () => select(+b.dataset.i)));
 
   function morphStep(tn, S) {
-    const k = 1 / (1 - DMAX), rgb = S.rgb, del = S.del;
-    for (let i = 0; i < NPTS; i++) {
-      const j = i * 3;
-      let e = (tn - del[i]) * k;
-      if (e <= 0) { pos[j] = from[j]; pos[j+1] = from[j+1]; pos[j+2] = from[j+2]; col[j] = colFrom[j]; col[j+1] = colFrom[j+1]; col[j+2] = colFrom[j+2]; continue; }
-      if (e >= 1) { pos[j] = tgt[j]; pos[j+1] = tgt[j+1]; pos[j+2] = tgt[j+2]; col[j] = rgb[j]; col[j+1] = rgb[j+1]; col[j+2] = rgb[j+2]; continue; }
-      e = ease(e);
-      const fx = from[j], fy = from[j+1], fz = from[j+2], tx = tgt[j], ty = tgt[j+1], tz = tgt[j+2];
-      const r0 = Math.hypot(fx, fz), a0 = Math.atan2(fz, fx), r1 = Math.hypot(tx, tz), a1 = Math.atan2(tz, tx);
-      let da = a1 - a0; if (da > Math.PI) da -= TAU; else if (da < -Math.PI) da += TAU;
-      const bump = Math.sin(Math.PI * e), L = lift[i];
-      const a = a0 + da * e + sw[i] * bump * 0.9;
-      const r = r0 + (r1 - r0) * e + bump * 0.18 * L;
-      pos[j] = Math.cos(a) * r; pos[j+1] = fy + (ty - fy) * e + bump * 0.35 * L; pos[j+2] = Math.sin(a) * r;
-      col[j] = colFrom[j] + (rgb[j] - colFrom[j]) * e; col[j+1] = colFrom[j+1] + (rgb[j+1] - colFrom[j+1]) * e; col[j+2] = colFrom[j+2] + (rgb[j+2] - colFrom[j+2]) * e;
+    const spin = TAU * smooth(tn), rgb = S.rgb;
+    for (let i = 0, j = 0; i < NPTS; i++, j += 3) {
+      const e0 = clamp((tn - outAt[i]) / OUT_D), e1 = clamp((tn - inAt[i]) / IN_D);
+      const tx = tgt[j], ty = tgt[j+1], tz = tgt[j+2];
+      if (i >= NSHAPE) {                                        /* floor points slide straight to the next scene */
+        const e = smooth(e1); pos[j] = from[j] + (tx - from[j]) * e; pos[j+1] = from[j+1] + (ty - from[j+1]) * e; pos[j+2] = from[j+2] + (tz - from[j+2]) * e;
+        for (let q = 0; q < 3; q++) col[j+q] = colFrom[j+q] + (rgb[j+q] - colFrom[j+q]) * e;
+        continue;
+      }
+      const s0 = smooth(e0), s1 = settle(e1), home = (i / NSHAPE - 0.5) * TAU;
+      /* leg 1: robot -> orbiting ring, leg 2: ring -> next robot; both in polar space so points curve */
+      const r0 = Math.hypot(from[j], from[j+2]), a0 = home + wrap(Math.atan2(from[j+2], from[j]) - home);
+      const wave = Math.sin(home * 3 + clock * 2.2);
+      let a = a0 + (home + spin - a0) * s0, r = r0 + (1.5 + 0.36 * lift[i] + 0.05 * wave - r0) * s0;
+      let y = from[j+1] + (GY + 0.42 + 0.13 * wave + 0.11 * sw[i] - from[j+1]) * s0 + 0.35 * Math.sin(Math.PI * s0) * lift[i];
+      if (s1 > 0) {
+        const r1 = Math.hypot(tx, tz), a1 = home + TAU + wrap(Math.atan2(tz, tx) - home);
+        a += (a1 - a) * s1; r += (r1 - r) * s1; y += (ty - y) * s1;
+      }
+      pos[j] = Math.cos(a) * r; pos[j+1] = y; pos[j+2] = Math.sin(a) * r;
+      if (e1 >= 1) { pos[j] = tx; pos[j+1] = ty; pos[j+2] = tz; }
+      /* shading leaves with the old surface and comes back with the new one */
+      const k0 = Math.max(0, 1 - e0 * 4), k1 = clamp((e1 - 0.75) * 4), hot = (tn - inAt[i] - IN_D * 0.8) / 0.045, flash = 0.9 * Math.exp(-hot * hot);
+      for (let q = 0; q < 3; q++) {
+        nor[j+q] = norFrom[j+q] * k0 + norTgt[j+q] * k1;
+        const c = colFrom[j+q] + (RING[q] - colFrom[j+q]) * s0;
+        col[j+q] = c + (rgb[j+q] - c) * s1 * s1 + flash;
+      }
     }
     colAttr.needsUpdate = true;
   }
 
-  let spinA = 0, px = 0, py = 0, tx = 0, ty = 0;
-  host.addEventListener('pointermove', e => { const r = host.getBoundingClientRect(); tx = ((e.clientX - r.left) / r.width - 0.5) * 2; ty = ((e.clientY - r.top) / r.height - 0.5) * 2; });
-  host.addEventListener('pointerleave', () => { tx = 0; ty = 0; });
+  /* ---------- view: slow sway around the best angle, drag to turn ---------- */
+  let view = shapes[0].view, sway = 0, turn = 0, speed = 0, tilt = 0, py = 0, grab = null;
+  host.addEventListener('pointerdown', e => { if (e.target.closest('button') || e.button) return; grab = e.clientX; host.classList.add('grab'); });
+  window.addEventListener('pointermove', e => { if (grab === null) return; speed = (e.clientX - grab) * 0.009; turn += speed; grab = e.clientX; if (reduce) paint(); });
+  const drop = () => { grab = null; host.classList.remove('grab'); };
+  window.addEventListener('pointerup', drop); window.addEventListener('pointercancel', drop);
+  host.addEventListener('pointermove', e => { const b = host.getBoundingClientRect(); tilt = ((e.clientY - b.top) / b.height - 0.5) * 0.16; });
+  host.addEventListener('pointerleave', () => { tilt = 0; });
+
+  function paint() { cPoints.rotation.set(py, view + sway + turn, 0); cRenderer.render(cScene, cCamera); }
+
+  /* reduced motion: a still robot, changed on request only */
+  function still(i) {
+    const S = shapes[i]; S.update(2, 0); evaluate(S, 2, 0, tgt, norTgt); tgt.set(S.floor, NSHAPE * 3);
+    pos.set(tgt); nor.set(norTgt); col.set(S.rgb); posAttr.needsUpdate = norAttr.needsUpdate = colAttr.needsUpdate = true;
+    cur = shown = i; view = S.view; paintLabels(); paint();
+  }
 
   function frame(ts) {
     raf = requestAnimationFrame(frame);
     const t = ts / 1000, dt = Math.min(0.05, Math.max(0, t - lastTs)); lastTs = t; clock += dt;
-    const U = mat.uniforms;
+    const U = mat.uniforms; let S, beam = 0, light = 0;
 
     if (state === 'morph') {
-      const S = shapes[to], tn = Math.min(1, (clock - morphT0) / MORPH_T);
-      evaluate(S, 0, clock, tgt);
+      S = shapes[to]; const tn = Math.min(1, (clock - t0) / MORPH_T);
+      /* the leaving robot keeps moving while it comes apart */
+      if (prev >= 0 && tn < OUT + OUT_D + 0.04) evaluate(shapes[prev], clock - prevT0, clock, from, norFrom);
+      evaluate(S, 0, clock, tgt, norTgt);
       morphStep(tn, S);
-      energy = Math.sin(Math.PI * tn);
-      U.uScan.value = GY - 0.25 + 3.1 * tn;
-      if (!swapped && tn >= 0.45) { swapped = true; shown = to; paintLabels(); hud.classList.remove('swap'); }
-      if (tn >= 1) { pos.set(tgt); col.set(S.rgb); colAttr.needsUpdate = true; cur = to; state = 'hold'; holdT0 = clock; if (!swapped) { swapped = true; shown = to; paintLabels(); hud.classList.remove('swap'); } }
-    } else if (state === 'hold') {
-      const S = shapes[cur], lt = clock - holdT0;
-      evaluate(S, lt, clock, tgt);
-      pos.set(tgt.subarray(0, NSHAPE * 3));
-      energy *= 0.94;
-      U.uScan.value = GY - 0.25 + 3.1 * ((lt * 0.2) % 1);
-      dots[cur].style.setProperty('--p', Math.min(1, lt / S.hold).toFixed(3));
-      if (lt > S.hold) { dots[cur].style.setProperty('--p', 0); startMorph((cur + 1) % shapes.length); }
+      view = viewFrom + (S.view - viewFrom) * smooth(tn);
+      /* laser: sweeps down while erasing, up while printing */
+      const down = tn / OUT, up = (tn - IN_AT - IN_D * 0.8) / IN;
+      if (down < 1 && prev >= 0) { laser.position.y = GY + HMAX * (1 - down); light = Math.sin(Math.PI * down); }
+      else if (up > -0.08 && up < 1.04) { laser.position.y = GY + HMAX * clamp(up); light = Math.min(1, (up + 0.08) * 8, (1.04 - up) * 5); }
+      if (S.beam) beam = clamp((tn - 0.7) / 0.3); else if (prev >= 0 && shapes[prev].beam) beam = clamp(1 - tn * 5);
+      if (!swapped && tn >= 0.42) { swapped = true; shown = to; paintLabels(); hud.classList.remove('swap'); }
+      if (tn >= 1) { col.set(S.rgb); colAttr.needsUpdate = true; cur = to; state = 'hold'; t0 = clock; }
     }
-    posAttr.needsUpdate = true;
+    if (state === 'hold') {
+      S = shapes[cur]; const lt = clock - t0;
+      evaluate(S, lt, clock, tgt, norTgt);
+      pos.set(tgt); nor.set(norTgt); beam = S.beam ? 1 : 0;
+      dots[cur].style.setProperty('--p', Math.min(1, lt / S.hold).toFixed(3));
+      const want = next >= 0 && next !== cur ? next : -1; next = -1;
+      if (want >= 0 || (lt > S.hold && grab === null)) { dots[cur].style.setProperty('--p', 0); startMorph(want >= 0 ? want : (cur + 1) % shapes.length); }
+    }
+    posAttr.needsUpdate = norAttr.needsUpdate = true;
+    laser.material.uniforms.uA.value = light; laser.visible = light > 0.01;
 
-    const pp = (clock * 0.32) % 1;
-    U.uTime.value = clock; U.uEnergy.value = energy; U.uPulse.value = pp * 2.3; U.uPA.value = (1 - pp) * (1 - pp);
+    const lidar = shapes[0], pp = (clock * 0.3) % 1;
+    U.uTime.value = clock; U.uPulse.value = pp * 2.4; U.uPA.value = 1.2 * (1 - pp);
+    U.uBeamOn.value = beam; U.uBeam.value = (lidar.beamAngle || 0) % TAU; U.uAt.value.set(lidar.root.position.x, lidar.root.position.z);
 
-    spinA += dt * (reduce ? 0.05 : 0.3);
-    px += (tx - px) * 0.06; py += (ty - py) * 0.06;
-    cPoints.rotation.y = spinA + px * 0.45;
-    cPoints.rotation.x = py * 0.1;
-    cRenderer.render(cScene, cCamera);
+    if (grab === null) { turn += speed; speed *= 0.94; if (Math.abs(speed) < 0.001) turn += (wrap(turn) - turn - wrap(turn) * 0.012); }
+    sway = 0.5 * Math.sin(clock * 0.27); py += (tilt - py) * 0.06;
+    paint();
   }
+
+  fit();
+  if (window.ResizeObserver) new ResizeObserver(fit).observe(host); else window.addEventListener('resize', fit);
+  if (reduce) return still(0);
 
   /* only render while the section is on screen; assembly starts on first view */
   new IntersectionObserver(es => {
